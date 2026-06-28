@@ -1,0 +1,35 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-8 py-12">
+    <header class="flex justify-between items-center mb-8 border-b border-border-custom pb-4">
+        <h1 class="text-3xl font-bold tracking-tight">Dashboards</h1>
+    </header>
+    
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {{range .Dashboards}}
+        <div class="relative group p-6 bg-surface border border-border-custom rounded hover:border-accent hover:shadow-lg transition">
+            <a href="/d/view/{{.Slug}}{{if $.WriteMode}}?mode=edit{{end}}" class="block">
+                <div class="text-xl font-bold group-hover:text-accent transition mb-2">{{.Name}}</div>
+                <div class="text-sm text-gray-400">Refresh Interval: {{.RefreshInterval}}s</div>
+            </a>
+            {{if $.WriteMode}}
+            <button 
+                hx-post="/d/delete/" 
+                hx-vals='{"id": {{.ID}}}'
+                hx-confirm="Are you sure you want to delete '{{.Name}}'?"
+                class="absolute top-4 right-4 text-gray-500 hover:text-danger hover:brightness-110 font-bold font-mono text-sm px-2 py-0.5 bg-white/5 hover:bg-white/10 rounded cursor-pointer transition z-10"
+            >
+                ✕
+            </button>
+            {{end}}
+        </div>
+        {{else}}
+        <div class="col-span-full flex flex-col items-center justify-center p-12 bg-surface border border-dashed border-border-custom rounded text-center">
+            <p class="text-gray-400 mb-6 font-mono">No dashboards found.</p>
+            {{if $.WriteMode}}
+            <button hx-get="/d/create" hx-target="#modal" class="px-6 py-3 bg-accent text-white font-mono rounded hover:brightness-110 transition cursor-pointer">Create your first dashboard</button>
+            {{end}}
+        </div>
+        {{end}}
+    </div>
+</div>
+{{end}}

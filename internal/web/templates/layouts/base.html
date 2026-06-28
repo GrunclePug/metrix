@@ -1,0 +1,88 @@
+{{define "base"}}
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-bg text-fg">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Metrix // Telemetry</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+          theme: {
+            extend: {
+              colors: {
+                bg: '#0f111a',
+                fg: '#e6e6e6',
+                accent: '#5e81ac',
+                'border-custom': '#2e3440',
+                surface: '#1a1c25',
+                success: '#10b981',
+                warning: '#f59e0b',
+                danger: '#ef4444',
+              },
+              fontFamily: {
+                mono: ['JetBrains Mono', 'Fira Code', 'monospace'],
+              }
+            }
+          }
+        }
+    </script>
+    <style>
+        /* Container queries for dynamic node font scaling */
+        @container tile (width > 0px) {
+          .status-tile-label { font-size: 12cqw !important; }
+          .status-tile-value { font-size: 24cqw !important; }
+        }
+
+        /* HTMX Loading Indicator Progress Bar */
+        .node-wrapper.htmx-request .refresh-bar {
+          width: 100% !important;
+          transition: width 2s linear !important; 
+        }
+
+        /* Pulse Animation */
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.7; }
+        }
+        .pulse-slow {
+          animation: pulse 2s infinite;
+        }
+    </style>
+    <script src="/static/js/htmx.min.js"></script>
+</head>
+<body hx-boost="true" class="h-full font-mono flex flex-col m-0">
+    <nav class="flex justify-between items-center px-8 py-4 bg-surface border-b border-border-custom shadow-lg">
+        {{if .Dashboard}}
+            {{/* Dashboard view title bar: Title in middle, buttons on right */}}
+            <div class="font-bold text-xl tracking-wider text-accent w-1/4"><a href="/">METRIX</a></div>
+            
+            <div class="text-xl font-bold tracking-tight text-center w-2/4 text-fg">{{.Dashboard.Name}}</div>
+            
+            <div class="flex justify-end gap-4 w-1/4">
+                {{if .WriteMode}}
+                    <button hx-get="/n/create?dashboard_id={{.Dashboard.ID}}" hx-target="#modal" class="px-4 py-2 bg-accent hover:brightness-110 text-white font-mono text-sm cursor-pointer rounded transition shadow-sm font-bold">+ Add Node</button>
+                    <button class="toggle-edit px-4 py-2 bg-border-custom hover:bg-gray-700 text-white font-mono text-sm cursor-pointer rounded transition shadow-sm" onclick="toggleEditMode()">Edit Mode</button>
+                {{end}}
+            </div>
+        {{else}}
+            {{/* Main / Datasources view: Standard title bar */}}
+            <div class="font-bold text-xl tracking-wider text-accent"><a href="/">METRIX</a></div>
+            
+            <div class="flex gap-4">
+                {{if .WriteMode}}
+                    <button hx-get="/datasources" hx-target="#main-content" class="px-4 py-2 bg-border-custom hover:bg-gray-700 text-white font-mono text-sm cursor-pointer rounded transition">Datasources</button>
+                    <button hx-get="/d/create" hx-target="#modal" hx-swap="innerHTML" class="px-4 py-2 bg-accent hover:brightness-110 text-white font-mono text-sm cursor-pointer rounded transition">+ Dashboard</button>
+                {{end}}
+            </div>
+        {{end}}
+    </nav>
+
+    <main id="main-content" class="flex-1 overflow-auto bg-bg">
+        {{template "content" .}}
+    </main>
+
+    <div id="modal"></div>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,21 @@
+<div class="table-wrapper">
+    <table>
+        <thead>
+            <tr>
+                {{/* Use the keys from the first result as headers */}}
+                {{range $key, $val := index .Results 0}}
+                    <th>{{$key}}</th>
+                {{end}}
+            </tr>
+        </thead>
+        <tbody>
+            {{range $row := .Results}}
+            <tr>
+                {{range $val := $row}}
+                    <td>{{$val}}</td>
+                {{end}}
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+</div>

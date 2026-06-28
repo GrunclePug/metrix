@@ -1,0 +1,11 @@
+services:
+  metrix:
+    build: .
+    ports:
+      - "${PORT:-10000}:8080"
+    env_file:
+      - .env
+    environment:
+      - PORT=8080
+    volumes:
+      - "./${METRIX_DATA_DIR:-data}:/${METRIX_DATA_DIR:-data}"

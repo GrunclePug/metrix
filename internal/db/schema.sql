@@ -1,0 +1,55 @@
+-- Metrix System Schema
+-- Primary configuration store for dashboards and telemetry nodes.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS metrix_dashboards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    refresh_interval INTEGER DEFAULT 30 -- seconds
+);
+
+CREATE TABLE IF NOT EXISTS metrix_datasources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    type TEXT NOT NULL,       -- 'mysql', 'influxdb', 'json_api', 'webhook'
+    dsn TEXT NOT NULL,        -- DSN, URL, or endpoint configuration
+    last_payload TEXT         -- Stores the latest webhook payload
+);
+
+CREATE TABLE IF NOT EXISTS metrix_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dashboard_id INTEGER NOT NULL,
+    datasource_id INTEGER,    -- Link to external datasource
+    slug TEXT UNIQUE NOT NULL,
+    type TEXT NOT NULL,       -- 'status' or 'table'
+    title TEXT NOT NULL,
+    query TEXT NOT NULL,
+    unit TEXT,                -- e.g., 'ms', '%', 'V'
+    label_key TEXT,           -- Key for the label/name (e.g., 'server')
+    value_key TEXT NOT NULL,  -- Key for the comparison value (e.g., 'status')
+    color_mode TEXT DEFAULT 'text', -- 'text' or 'background'
+    scale_content INTEGER DEFAULT 0, -- Boolean (0 or 1)
+    hide_value INTEGER DEFAULT 0,    -- Boolean (0 or 1)
+    hide_threshold_cols INTEGER DEFAULT 0, -- Boolean (0 or 1)
+    refresh_interval INTEGER DEFAULT 0, -- seconds
+    x INTEGER DEFAULT 0,
+    y INTEGER DEFAULT 0,
+    w INTEGER DEFAULT 8,
+    h INTEGER DEFAULT 4,
+    weight INTEGER DEFAULT 0,
+    FOREIGN KEY (dashboard_id) REFERENCES metrix_dashboards(id) ON DELETE CASCADE,
+    FOREIGN KEY (datasource_id) REFERENCES metrix_datasources(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS metrix_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id INTEGER NOT NULL,
+    property TEXT,            -- optional: specific key to evaluate
+    operator TEXT NOT NULL,   -- ==, !=, >, <, >=, <=, contains, empty
+    value TEXT NOT NULL,      -- comparison target
+    state TEXT NOT NULL,      -- CSS class: 'success', 'warning', 'danger'
+    FOREIGN KEY (node_id) REFERENCES metrix_nodes(id) ON DELETE CASCADE
+);
+

@@ -1,0 +1,72 @@
+<div class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" onclick="this.remove()">
+    <div class="bg-surface border border-border-custom rounded-lg p-8 w-[90%] max-w-[600px] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden" onclick="event.stopPropagation()">
+        <h2 class="text-2xl font-bold mb-6 text-fg">{{if .ID}}Edit{{else}}New{{end}} Datasource</h2>
+        <form hx-post="{{if .ID}}/datasources/edit/{{.ID}}{{else}}/datasources/create{{end}}" class="flex flex-col gap-4 overflow-y-auto pr-2">
+            <div>
+                <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Name</label>
+                <input type="text" name="name" value="{{.Name}}" placeholder="e.g. prod-db" required
+                       class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
+            </div>
+
+            <div>
+                <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Type</label>
+                <div class="relative">
+                    <select name="type" onchange="updateDsnPlaceholder(this.value)"
+                            class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                        <option value="mysql" {{if eq .Type "mysql"}}selected{{end}}>MySQL / MariaDB</option>
+                        <option value="influxdb" {{if eq .Type "influxdb"}}selected{{end}}>InfluxDB (v2 Flux)</option>
+                        <option value="json_api" {{if eq .Type "json_api"}}selected{{end}}>JSON API</option>
+                        <option value="webhook" {{if eq .Type "webhook"}}selected{{end}}>Incoming Webhook</option>
+                    </select>
+                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-accent">
+                        ▼
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <label id="dsn-label" class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">DSN / Connection String</label>
+                <textarea id="dsn-input" name="dsn" required rows="3"
+                          class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">{{.DSN}}</textarea>
+                <p id="dsn-help" class="text-xs text-gray-500 mt-2 font-mono whitespace-pre-wrap leading-relaxed"></p>
+            </div>
+
+            <div class="flex justify-end gap-3 border-t border-border-custom pt-6 mt-4">
+                <button type="button" onclick="this.closest('.fixed').remove()"
+                        class="px-4 py-2 bg-border-custom text-white font-mono text-sm cursor-pointer rounded hover:bg-gray-700 transition">Cancel</button>
+                <button type="submit"
+                        class="px-4 py-2 bg-accent text-white font-mono text-sm cursor-pointer rounded hover:brightness-110 transition">Save Datasource</button>
+            </div>
+        </form>
+    </div>
+
+    <script>
+        const helpText = {
+            mysql: "Format: username:password@tcp(hostname:3306)/database\nExample: root:secret@tcp(127.0.0.1:3306)/logit?parseTime=true",
+            influxdb: "Format: http://url?org=org-name&bucket=bucket-name&token=auth-token\nExample: http://localhost:8086?org=my-org&bucket=telemetry&token=xyz...",
+            json_api: "Base URL or full URL\nExample: https://api.github.com",
+            webhook: "A secret token for security validation (optional, can be empty)\nExample: my-super-secret-token"
+        };
+
+        function updateDsnPlaceholder(val) {
+            const input = document.getElementById('dsn-input');
+            const help = document.getElementById('dsn-help');
+            const label = document.getElementById('dsn-label');
+            
+            help.innerText = helpText[val] || "";
+            
+            if (val === 'webhook') {
+                label.innerText = "Webhook Security Token (Optional)";
+                input.required = false;
+                input.placeholder = "Enter token to validate webhook headers, or leave empty";
+            } else {
+                label.innerText = "DSN / Connection String / Base URL";
+                input.required = true;
+                input.placeholder = "";
+            }
+        }
+
+        // Run once at load
+        updateDsnPlaceholder(document.getElementsByName('type')[0].value);
+    </script>
+</div>

@@ -1,0 +1,31 @@
+<div class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" onclick="this.remove()">
+    <div class="bg-surface border border-border-custom rounded-lg p-8 w-[90%] max-w-[500px] shadow-2xl flex flex-col overflow-hidden" onclick="event.stopPropagation()">
+        <h2 class="text-2xl font-bold mb-6 text-fg">{{if .ID}}Edit{{else}}New{{end}} Dashboard</h2>
+        <form hx-post="{{if .ID}}/d/edit/{{.ID}}{{else}}/d/create{{end}}" class="flex flex-col gap-5">
+            <div>
+                <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Name</label>
+                <input type="text" name="name" value="{{.Name}}" placeholder="Production Servers" required
+                       class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
+            </div>
+
+            <div>
+                <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">URL Slug</label>
+                <input type="text" name="slug" value="{{.Slug}}" placeholder="prod-servers" required
+                       class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
+            </div>
+
+            <div>
+                <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Default Refresh (seconds)</label>
+                <input type="number" name="refresh_interval" value="{{if .RefreshInterval}}{{.RefreshInterval}}{{else}}30{{end}}"
+                       class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
+            </div>
+
+            <div class="flex justify-end gap-3 border-t border-border-custom pt-6 mt-4">
+                <button type="button" onclick="this.closest('.fixed').remove()"
+                        class="px-4 py-2 bg-border-custom text-white font-mono text-sm cursor-pointer rounded hover:bg-gray-700 transition">Cancel</button>
+                <button type="submit"
+                        class="px-4 py-2 bg-accent text-white font-mono text-sm cursor-pointer rounded hover:brightness-110 transition">Save Dashboard</button>
+            </div>
+        </form>
+    </div>
+</div>
