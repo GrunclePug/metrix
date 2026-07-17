@@ -137,6 +137,86 @@ func New(dbPath string) (*Store, error) {
 		_, _ = db.Exec("ALTER TABLE metrix_nodes ADD COLUMN label_position TEXT DEFAULT 'above'")
 	}
 
+	// Rebuild metrix_nodes table if legacy query/value_key columns exist to remove constraints
+	var hasObsoleteQuery, hasObsoleteValueKey bool
+	infoRows, err := db.Query("PRAGMA table_info(metrix_nodes)")
+	if err == nil {
+		for infoRows.Next() {
+			var cid int
+			var name, dtype string
+			var notnull, pk int
+			var dfltVal interface{}
+			if err := infoRows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err == nil {
+				if name == "query" {
+					hasObsoleteQuery = true
+				}
+				if name == "value_key" {
+					hasObsoleteValueKey = true
+				}
+			}
+		}
+		infoRows.Close()
+	}
+
+	if hasObsoleteQuery || hasObsoleteValueKey {
+		// Disable foreign keys temporarily during table copy/drop
+		if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+			return nil, fmt.Errorf("failed to disable foreign keys: %w", err)
+		}
+
+		tx, err := db.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS metrix_nodes_new (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			dashboard_id INTEGER NOT NULL,
+			datasource_id INTEGER,
+			slug TEXT UNIQUE NOT NULL,
+			type TEXT NOT NULL,
+			title TEXT NOT NULL,
+			label_position TEXT DEFAULT 'above',
+			color_mode TEXT DEFAULT 'text',
+			scale_content INTEGER DEFAULT 0,
+			hide_value INTEGER DEFAULT 0,
+			hide_threshold_cols INTEGER DEFAULT 0,
+			compact INTEGER DEFAULT 0,
+			refresh_interval INTEGER DEFAULT 0,
+			x INTEGER DEFAULT 0,
+			y INTEGER DEFAULT 0,
+			w INTEGER DEFAULT 48,
+			h INTEGER DEFAULT 24,
+			weight INTEGER DEFAULT 0,
+			FOREIGN KEY (dashboard_id) REFERENCES metrix_dashboards(id) ON DELETE CASCADE,
+			FOREIGN KEY (datasource_id) REFERENCES metrix_datasources(id) ON DELETE SET NULL
+		)`); err != nil {
+			return nil, fmt.Errorf("failed to create metrix_nodes_new: %w", err)
+		}
+
+		if _, err := tx.Exec(`INSERT INTO metrix_nodes_new (id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight)
+			SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight FROM metrix_nodes`); err != nil {
+			return nil, fmt.Errorf("failed to copy data to metrix_nodes_new: %w", err)
+		}
+
+		if _, err := tx.Exec("DROP TABLE metrix_nodes"); err != nil {
+			return nil, fmt.Errorf("failed to drop old metrix_nodes: %w", err)
+		}
+
+		if _, err := tx.Exec("ALTER TABLE metrix_nodes_new RENAME TO metrix_nodes"); err != nil {
+			return nil, fmt.Errorf("failed to rename metrix_nodes_new: %w", err)
+		}
+
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+
+		if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+			return nil, fmt.Errorf("failed to re-enable foreign keys: %w", err)
+		}
+	}
+
 	// Check if custom_label exists in metrix_node_queries (migration)
 	var hasCustomLabel bool
 	qrows, qerr := db.Query("PRAGMA table_info(metrix_node_queries)")
@@ -771,10 +851,57 @@ func (s *Store) GetDashboardExportData(dashboardID int) (string, error) {
 }
 
 func (s *Store) ImportDashboardData(jsonData string) error {
+	// Normalize legacy capitalized JSON keys for backward compatibility
+	replacements := map[string]string{
+		"Name":              "name",
+		"RefreshInterval":   "refresh_interval",
+		"Nodes":             "nodes",
+		"ID":                "id",
+		"DashboardID":       "dashboard_id",
+		"DatasourceID":      "datasource_id",
+		"Slug":              "slug",
+		"Type":              "type",
+		"Title":             "title",
+		"LabelPosition":     "label_position",
+		"ColorMode":         "color_mode",
+		"ScaleContent":      "scale_content",
+		"HideValue":         "hide_value",
+		"HideThresholdCols": "hide_threshold_cols",
+		"Compact":           "compact",
+		"X":                 "x",
+		"Y":                 "y",
+		"W":                 "w",
+		"H":                 "h",
+		"Weight":            "weight",
+		"Queries":           "queries",
+		"Query":             "query",
+		"LabelKey":          "label_key",
+		"CustomLabel":       "custom_label",
+		"ValueKey":          "value_key",
+		"Unit":              "unit",
+		"Rules":             "rules",
+		"QueryID":           "query_id",
+		"Property":          "property",
+		"Operator":          "operator",
+		"State":             "state",
+	}
+	for oldKey, newKey := range replacements {
+		jsonData = strings.ReplaceAll(jsonData, `"`+oldKey+`":`, `"`+newKey+`":`)
+	}
+
+	type legacyNode struct {
+		model.Node
+		LegacyQuery    string       `json:"query"`
+		LegacyLabelKey string       `json:"label_key"`
+		LegacyValKey   string       `json:"value_key"`
+		LegacyUnit     string       `json:"unit"`
+		LegacyRules    []model.Rule `json:"rules"`
+	}
+
 	var exp struct {
 		Name            string       `json:"name"`
 		RefreshInterval int          `json:"refresh_interval"`
-		Nodes           []model.Node `json:"nodes"`
+		Nodes           []legacyNode `json:"nodes"`
 	}
 	if err := json.Unmarshal([]byte(jsonData), &exp); err != nil {
 		return fmt.Errorf("invalid json: %w", err)
@@ -812,7 +939,20 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 	dashID, _ := res.LastInsertId()
 
 	// Insert nodes
-	for _, n := range exp.Nodes {
+	for _, ln := range exp.Nodes {
+		n := ln.Node
+		if len(n.Queries) == 0 && (ln.LegacyQuery != "" || ln.LegacyValKey != "") {
+			n.Queries = []model.NodeQuery{
+				{
+					Query:    ln.LegacyQuery,
+					LabelKey: ln.LegacyLabelKey,
+					ValueKey: ln.LegacyValKey,
+					Unit:     ln.LegacyUnit,
+					Rules:    ln.LegacyRules,
+				},
+			}
+		}
+
 		var dsVal interface{} = nil
 		if n.DatasourceID > 0 {
 			dsVal = n.DatasourceID

@@ -574,7 +574,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 func (s *Server) renderComponent(w http.ResponseWriter, name string, data interface{}) {
 	tmpl := template.New(name).Funcs(s.getFuncs())
 	var path string
-	if strings.HasSuffix(name, "_form.html") {
+	if strings.HasSuffix(name, "_form.html") || strings.HasSuffix(name, "_modal.html") {
 		path = "templates/modals/" + name
 	} else {
 		path = "templates/components/" + name
@@ -629,7 +629,8 @@ func (s *Server) handleDashboardImport() http.HandlerFunc {
 
 		jsonData := r.FormValue("json_data")
 		if err := s.db.ImportDashboardData(jsonData); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(fmt.Sprintf(`<div class="p-3 bg-danger/20 border border-danger/50 text-danger text-xs font-mono rounded">Import failed: %s</div>`, err.Error())))
 			return
 		}
 

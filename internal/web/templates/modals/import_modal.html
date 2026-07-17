@@ -1,11 +1,13 @@
 <div id="modal-container" class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 transition" onclick="if(event.target === this) this.remove()">
-    <div class="bg-surface border border-border-custom w-full max-w-2xl rounded-lg p-6 shadow-2xl flex flex-col gap-4">
+    <div class="bg-surface border border-border-custom w-full max-w-2xl rounded-lg p-6 shadow-2xl flex flex-col gap-4" onclick="event.stopPropagation()">
         <div class="flex justify-between items-center pb-3 border-b border-border-custom">
             <h3 class="text-xl font-bold tracking-tight text-accent font-mono">Import Dashboard</h3>
             <button onclick="document.getElementById('modal-container').remove()" class="text-gray-500 hover:text-white transition font-bold font-mono">✕</button>
         </div>
         
-        <form hx-post="/d/import" hx-target="body" class="flex flex-col gap-4">
+        <form hx-post="/d/import" hx-target="#import-error" class="flex flex-col gap-4">
+            <div id="import-error"></div>
+            
             <p class="text-xs text-gray-400 font-mono">Paste the dashboard configuration JSON below to recreate it on this instance.</p>
             
             <textarea name="json_data" required placeholder='{"name":"My Dashboard", "nodes": [...] }' class="w-full h-80 p-4 bg-bg border border-border-custom rounded font-mono text-xs text-fg focus:outline-none focus:border-accent resize-none"></textarea>

@@ -139,6 +139,21 @@ func TestDashboardGroupingAndCloning(t *testing.T) {
 		t.Errorf("imported dashboard has unexpected name/slug: name=%s slug=%s", allDashes[2].Name, allDashes[2].Slug)
 	}
 
+	// Verify imported dashboard nodes and queries
+	impNodes, err := store.GetNodesByDashboard(allDashes[2].ID)
+	if err != nil {
+		t.Fatalf("failed to get imported nodes: %v", err)
+	}
+	if len(impNodes) != 1 {
+		t.Fatalf("expected 1 node, got %d", len(impNodes))
+	}
+	if len(impNodes[0].Queries) != 1 {
+		t.Fatalf("expected 1 query on imported node, got %d", len(impNodes[0].Queries))
+	}
+	if len(impNodes[0].Queries[0].Rules) != 1 {
+		t.Fatalf("expected 1 rule on imported query, got %d", len(impNodes[0].Queries[0].Rules))
+	}
+
 	// 7. Test Clone
 	if err := store.CloneDashboard(dashes[0].ID, "Core API Clone", "core-api-clone"); err != nil {
 		t.Fatalf("failed to clone: %v", err)
