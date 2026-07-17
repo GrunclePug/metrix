@@ -401,31 +401,31 @@
             
             const form = e.target;
             const node = {
-                DashboardID: parseInt(form.querySelector('input[name="dashboard_id"]').value) || 0,
-                DatasourceID: parseInt(form.querySelector('select[name="datasource_id"]').value) || 0,
-                Slug: form.querySelector('input[name="slug"]').value,
-                Type: form.querySelector('select[name="type"]').value,
-                Title: form.querySelector('input[name="title"]').value,
-                LabelPosition: form.querySelector('select[name="label_position"]').value,
-                ColorMode: form.querySelector('select[name="color_mode"]').value,
-                ScaleContent: form.querySelector('input[name="scale_content"]').checked,
-                HideValue: form.querySelector('input[name="hide_value"]').checked,
-                HideThresholdCols: form.querySelector('input[name="hide_threshold_cols"]').checked,
-                Compact: form.querySelector('input[name="compact"]').checked,
-                RefreshInterval: parseInt(form.querySelector('input[name="refresh_interval"]').value) || 0,
-                Queries: []
+                dashboard_id: parseInt(form.querySelector('input[name="dashboard_id"]').value) || 0,
+                datasource_id: parseInt(form.querySelector('select[name="datasource_id"]').value) || 0,
+                slug: form.querySelector('input[name="slug"]').value,
+                type: form.querySelector('select[name="type"]').value,
+                title: form.querySelector('input[name="title"]').value,
+                label_position: form.querySelector('select[name="label_position"]').value,
+                color_mode: form.querySelector('select[name="color_mode"]').value,
+                scale_content: form.querySelector('input[name="scale_content"]').checked,
+                hide_value: form.querySelector('input[name="hide_value"]').checked,
+                hide_threshold_cols: form.querySelector('input[name="hide_threshold_cols"]').checked,
+                compact: form.querySelector('input[name="compact"]').checked,
+                refresh_interval: parseInt(form.querySelector('input[name="refresh_interval"]').value) || 0,
+                queries: []
             };
             
             const queryCards = form.querySelectorAll('.query-card');
             queryCards.forEach((card, index) => {
                 const query = {
-                    Query: card.querySelector('textarea[name="query_text"]').value,
-                    LabelKey: card.querySelector('input[name="query_label_key"]').value,
-                    CustomLabel: card.querySelector('input[name="query_custom_label"]').value,
-                    ValueKey: card.querySelector('input[name="query_value_key"]').value,
-                    Unit: card.querySelector('input[name="query_unit"]').value,
-                    Weight: index,
-                    Rules: []
+                    query: card.querySelector('textarea[name="query_text"]').value,
+                    label_key: card.querySelector('input[name="query_label_key"]').value,
+                    custom_label: card.querySelector('input[name="query_custom_label"]').value,
+                    value_key: card.querySelector('input[name="query_value_key"]').value,
+                    unit: card.querySelector('input[name="query_unit"]').value,
+                    weight: index,
+                    rules: []
                 };
                 
                 const ruleRows = card.querySelectorAll('.rule-row');
@@ -436,16 +436,16 @@
                     const state = row.querySelector('select[name="rule_state"]').value;
                     
                     if (op) {
-                        query.Rules.push({
-                            Property: prop,
-                            Operator: op,
-                            Value: val,
-                            State: state
+                        query.rules.push({
+                            property: prop,
+                            operator: op,
+                            value: val,
+                            state: state
                         });
                     }
                 });
                 
-                node.Queries.push(query);
+                node.queries.push(query);
             });
             
             const actionUrl = form.getAttribute('data-action-url');
