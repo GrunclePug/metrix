@@ -36,6 +36,9 @@ func (s *Server) isWriteMode(r *http.Request) bool {
 	if s.writeMode {
 		return true
 	}
+	if cookie, err := r.Cookie("metrix_write_mode"); err == nil && cookie.Value == "true" {
+		return true
+	}
 	if r.URL.Query().Get("mode") == "edit" {
 		return true
 	}
@@ -56,7 +59,7 @@ func (s *Server) isWriteMode(r *http.Request) bool {
 func (s *Server) requireWriteMode(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.isWriteMode(r) {
-			http.Error(w, "Forbidden: Server is running in read-only mode. Start with -write flag or append ?mode=edit to enable modifications.", http.StatusForbidden)
+			http.Error(w, "Forbidden: Server is running in read-only mode. Go to /admin or start with -write flag to enable modifications.", http.StatusForbidden)
 			return
 		}
 		next(w, r)
@@ -71,12 +74,47 @@ func (s *Server) routes() {
 	}
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
 
+	// --- Admin / Write Mode ---
+	s.mux.HandleFunc("/admin", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "metrix_write_mode",
+			Value:    "true",
+			Path:     "/",
+			HttpOnly: true,
+			Expires:  time.Now().Add(365 * 24 * time.Hour), // 1 year
+		})
+		http.Redirect(w, r, "/", http.StatusFound)
+	})
+	s.mux.HandleFunc("/admin/exit", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "metrix_write_mode",
+			Value:    "",
+			Path:     "/",
+			HttpOnly: true,
+			MaxAge:   -1,
+		})
+		http.Redirect(w, r, "/", http.StatusFound)
+	})
+
 	// --- Dashboard Management ---
 	s.mux.HandleFunc("/", s.handleIndex())                                      // List all dashboards
 	s.mux.HandleFunc("/d/view/", s.handleDashboardView())                       // View specific dashboard
 	s.mux.HandleFunc("/d/create", s.requireWriteMode(s.handleDashboardCreate()))  // GET (form) / POST (action)
 	s.mux.HandleFunc("/d/edit/", s.requireWriteMode(s.handleDashboardEdit()))     // GET (form) / POST (update)
 	s.mux.HandleFunc("/d/delete/", s.requireWriteMode(s.handleDashboardDelete())) // POST/DELETE action
+	s.mux.HandleFunc("/d/clone", s.requireWriteMode(s.handleDashboardClone()))
+	s.mux.HandleFunc("/d/export", s.requireWriteMode(s.handleDashboardExport()))
+	s.mux.HandleFunc("/d/import", s.requireWriteMode(s.handleDashboardImport()))
+	s.mux.HandleFunc("/d/move-up", s.requireWriteMode(s.handleDashboardMoveUp()))
+	s.mux.HandleFunc("/d/move-down", s.requireWriteMode(s.handleDashboardMoveDown()))
+	s.mux.HandleFunc("/d/move-group", s.requireWriteMode(s.handleDashboardMoveGroup()))
+
+	// --- Dashboard Groups ---
+	s.mux.HandleFunc("/d/group/create", s.requireWriteMode(s.handleGroupCreate()))
+	s.mux.HandleFunc("/d/group/delete", s.requireWriteMode(s.handleGroupDelete()))
+	s.mux.HandleFunc("/d/group/rename", s.requireWriteMode(s.handleGroupRename()))
+	s.mux.HandleFunc("/d/group/move-up", s.requireWriteMode(s.handleGroupMoveUp()))
+	s.mux.HandleFunc("/d/group/move-down", s.requireWriteMode(s.handleGroupMoveDown()))
 
 	// --- Datasource Management ---
 	s.mux.HandleFunc("/datasources", s.requireWriteMode(s.handleDatasources()))

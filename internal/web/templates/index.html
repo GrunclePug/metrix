@@ -2,34 +2,156 @@
 <div class="max-w-6xl mx-auto px-8 py-12">
     <header class="flex justify-between items-center mb-8 border-b border-border-custom pb-4">
         <h1 class="text-3xl font-bold tracking-tight">Dashboards</h1>
-    </header>
-    
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {{range .Dashboards}}
-        <div class="relative group p-6 bg-surface border border-border-custom rounded hover:border-accent hover:shadow-lg transition">
-            <a href="/d/view/{{.Slug}}{{if $.WriteMode}}?mode=edit{{end}}" class="block">
-                <div class="text-xl font-bold group-hover:text-accent transition mb-2">{{.Name}}</div>
-                <div class="text-sm text-gray-400">Refresh Interval: {{.RefreshInterval}}s</div>
-            </a>
-            {{if $.WriteMode}}
-            <button 
-                hx-post="/d/delete/" 
-                hx-vals='{"id": {{.ID}}}'
-                hx-confirm="Are you sure you want to delete '{{.Name}}'?"
-                class="absolute top-4 right-4 text-gray-500 hover:text-danger hover:brightness-110 font-bold font-mono text-sm px-2 py-0.5 bg-white/5 hover:bg-white/10 rounded cursor-pointer transition z-10"
-            >
-                ✕
-            </button>
-            {{end}}
-        </div>
-        {{else}}
-        <div class="col-span-full flex flex-col items-center justify-center p-12 bg-surface border border-dashed border-border-custom rounded text-center">
-            <p class="text-gray-400 mb-6 font-mono">No dashboards found.</p>
-            {{if $.WriteMode}}
-            <button hx-get="/d/create" hx-target="#modal" class="px-6 py-3 bg-accent text-white font-mono rounded hover:brightness-110 transition cursor-pointer">Create your first dashboard</button>
-            {{end}}
+        {{if $.WriteMode}}
+        <div class="flex gap-3">
+            <button hx-get="/d/import" hx-target="#modal" class="px-4 py-2 bg-border-custom hover:bg-gray-700 text-white font-mono text-sm rounded cursor-pointer transition font-bold">Import Dashboard</button>
+            <button onclick="promptCreateGroup()" class="px-4 py-2 bg-border-custom hover:bg-gray-700 text-white font-mono text-sm rounded cursor-pointer transition font-bold">+ New Group</button>
+            <button hx-get="/d/create" hx-target="#modal" class="px-4 py-2 bg-accent hover:brightness-110 text-white font-mono text-sm rounded cursor-pointer transition font-bold">+ Dashboard</button>
         </div>
         {{end}}
+    </header>
+    
+    <!-- Render Dashboard Groups -->
+    {{range .Groups}}
+    <div class="mb-10 border border-border-custom bg-surface/20 rounded-lg p-6">
+        <div class="flex justify-between items-center mb-6 pb-2 border-b border-border-custom/50">
+            <div class="flex items-center gap-3">
+                <h2 class="text-xl font-bold text-accent font-mono">{{.Name}}</h2>
+            </div>
+            {{if $.WriteMode}}
+            <div class="flex items-center gap-1.5">
+                <button hx-post="/d/group/move-up" hx-vals='{"id": {{.ID}}}' class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▲</button>
+                <button hx-post="/d/group/move-down" hx-vals='{"id": {{.ID}}}' class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▼</button>
+                <button onclick="promptRenameGroup({{.ID}}, '{{.Name}}')" class="px-2 py-0.5 bg-border-custom hover:bg-gray-700 text-white rounded text-xs cursor-pointer">Rename</button>
+                <button hx-post="/d/group/delete" hx-vals='{"id": {{.ID}}}' hx-confirm="Delete group '{{.Name}}'? Dashboards will be ungrouped." class="px-2 py-0.5 bg-danger/20 hover:bg-danger text-white rounded text-xs cursor-pointer">Delete</button>
+            </div>
+            {{end}}
+        </div>
+        
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {{range $dIdx, $d := .Dashboards}}
+                {{template "dashboard-card" map "Dashboard" $d "AllGroups" $.AllGroups "WriteMode" $.WriteMode}}
+            {{else}}
+                <div class="col-span-full text-center py-6 text-gray-500 font-mono text-sm">No dashboards in this group.</div>
+            {{end}}
+        </div>
     </div>
+    {{end}}
+
+    <!-- Render Ungrouped Dashboards -->
+    {{if or .Ungrouped (not .Groups)}}
+    <div class="mb-10 border border-border-custom bg-surface/10 rounded-lg p-6">
+        <h2 class="text-xl font-bold text-accent mb-6 pb-2 border-b border-border-custom/30 font-mono">Ungrouped Dashboards</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {{range $dIdx, $d := .Ungrouped}}
+                {{template "dashboard-card" map "Dashboard" $d "AllGroups" $.AllGroups "WriteMode" $.WriteMode}}
+            {{else}}
+                <div class="col-span-full text-center py-6 text-gray-500 font-mono text-sm">No ungrouped dashboards.</div>
+            {{end}}
+        </div>
+    </div>
+    {{end}}
+</div>
+
+{{if $.WriteMode}}
+<script>
+function moveDashboardToGroup(dashID, groupID) {
+    const formData = new FormData();
+    formData.append('id', dashID);
+    formData.append('group_id', groupID);
+    fetch('/d/move-group', {
+        method: 'POST',
+        body: formData
+    }).then(res => {
+        if (res.ok) {
+            window.location.reload();
+        } else {
+            alert("Error moving dashboard group");
+        }
+    });
+}
+
+function promptCreateGroup() {
+    const name = prompt("Enter new group name:");
+    if (name) {
+        const formData = new FormData();
+        formData.append('name', name);
+        fetch('/d/group/create', {
+            method: 'POST',
+            body: formData
+        }).then(res => {
+            if (res.ok) window.location.reload();
+        });
+    }
+}
+
+function promptRenameGroup(id, currentName) {
+    const name = prompt("Enter new group name:", currentName);
+    if (name && name !== currentName) {
+        const formData = new FormData();
+        formData.append('id', id);
+        formData.append('name', name);
+        fetch('/d/group/rename', {
+            method: 'POST',
+            body: formData
+        }).then(res => {
+            if (res.ok) window.location.reload();
+        });
+    }
+}
+
+function promptCloneDashboard(id, currentName) {
+    const name = prompt("Enter clone name:", currentName + " (Copy)");
+    if (name) {
+        const formData = new FormData();
+        formData.append('id', id);
+        formData.append('name', name);
+        fetch('/d/clone', {
+            method: 'POST',
+            body: formData
+        }).then(res => {
+            if (res.ok) window.location.reload();
+            else alert("Error cloning dashboard");
+        });
+    }
+}
+</script>
+{{end}}
+{{end}}
+
+{{define "dashboard-card"}}
+<div class="relative p-6 bg-surface border border-border-custom rounded hover:border-accent hover:shadow-lg transition">
+    <a href="/d/view/{{.Dashboard.Slug}}{{if .WriteMode}}?mode=edit{{end}}" class="block">
+        <div class="text-xl font-bold hover:text-accent transition mb-2 font-mono">{{.Dashboard.Name}}</div>
+        <div class="text-sm text-gray-400">Refresh Interval: {{.Dashboard.RefreshInterval}}s</div>
+    </a>
+    
+    {{if .WriteMode}}
+    <div class="mt-4 pt-3 border-t border-border-custom/50 flex flex-wrap gap-2 justify-between items-center text-xs">
+        <!-- Reordering buttons -->
+        <div class="flex items-center gap-1">
+            <button hx-post="/d/move-up" hx-vals='{"id": {{.Dashboard.ID}}}' class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▲</button>
+            <button hx-post="/d/move-down" hx-vals='{"id": {{.Dashboard.ID}}}' class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▼</button>
+        </div>
+        
+        <!-- Clone, Export, Delete dropdown/buttons -->
+        <div class="flex gap-1 font-mono text-[10px]">
+            <button onclick="promptCloneDashboard({{.Dashboard.ID}}, '{{.Dashboard.Name}}')" class="px-2 py-1 bg-white/5 hover:bg-white/10 rounded cursor-pointer transition">Clone</button>
+            <button hx-get="/d/export?id={{.Dashboard.ID}}" hx-target="#modal" class="px-2 py-1 bg-white/5 hover:bg-white/10 rounded cursor-pointer transition">Export</button>
+            <button hx-post="/d/delete/" hx-vals='{"id": {{.Dashboard.ID}}}' hx-confirm="Are you sure you want to delete '{{.Dashboard.Name}}'?" class="px-2 py-1 bg-danger/20 hover:bg-danger text-white rounded cursor-pointer transition">✕</button>
+        </div>
+    </div>
+    
+    <!-- Move to Group Dropdown -->
+    <div class="mt-2 text-xs">
+        <label class="text-[10px] text-gray-400 font-mono block mb-1">Group:</label>
+        <select onchange="moveDashboardToGroup({{.Dashboard.ID}}, this.value)" class="w-full p-1 bg-surface border border-border-custom rounded text-fg font-mono text-xs">
+            <option value="0" {{if eq .Dashboard.GroupID 0}}selected{{end}}>[Ungrouped]</option>
+            {{range .AllGroups}}
+            <option value="{{.ID}}" {{if eq $.Dashboard.GroupID .ID}}selected{{end}}>{{.Name}}</option>
+            {{end}}
+        </select>
+    </div>
+    {{end}}
 </div>
 {{end}}

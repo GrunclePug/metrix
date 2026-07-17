@@ -1,0 +1,37 @@
+<div id="modal-container" class="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 transition" onclick="if(event.target === this) this.remove()">
+    <div class="bg-surface border border-border-custom w-full max-w-2xl rounded-lg p-6 shadow-2xl flex flex-col gap-4">
+        <div class="flex justify-between items-center pb-3 border-b border-border-custom">
+            <h3 class="text-xl font-bold tracking-tight text-accent font-mono">Export Dashboard</h3>
+            <button onclick="document.getElementById('modal-container').remove()" class="text-gray-500 hover:text-white transition font-bold font-mono">✕</button>
+        </div>
+        
+        <p class="text-xs text-gray-400 font-mono">Copy the JSON configuration below. You can paste it into the Import Dashboard field on another Metrix instance.</p>
+        
+        <textarea readonly id="export-json" class="w-full h-80 p-4 bg-bg border border-border-custom rounded font-mono text-xs text-fg focus:outline-none focus:border-accent resize-none">{{.JSON}}</textarea>
+        
+        <div class="flex justify-end gap-3 pt-3 border-t border-border-custom">
+            <button id="copy-btn" onclick="copyExportJSON()" class="px-4 py-2 bg-accent hover:brightness-110 text-white font-mono text-sm rounded cursor-pointer transition font-bold">Copy to Clipboard</button>
+            <button onclick="document.getElementById('modal-container').remove()" class="px-4 py-2 bg-border-custom hover:bg-gray-700 text-white font-mono text-sm rounded cursor-pointer transition">Close</button>
+        </div>
+    </div>
+</div>
+
+<script>
+function copyExportJSON() {
+    const txt = document.getElementById('export-json');
+    txt.select();
+    txt.setSelectionRange(0, 99999);
+    navigator.clipboard.writeText(txt.value).then(() => {
+        const btn = document.getElementById('copy-btn');
+        const origText = btn.innerText;
+        btn.innerText = "Copied!";
+        btn.classList.remove('bg-accent');
+        btn.classList.add('bg-success');
+        setTimeout(() => {
+            btn.innerText = origText;
+            btn.classList.remove('bg-success');
+            btn.classList.add('bg-accent');
+        }, 1500);
+    });
+}
+</script>

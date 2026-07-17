@@ -3,117 +3,178 @@
     
     {{if eq .Node.Type "table"}}
         {{/* --- Table View --- */}}
-        {{if .Results}}
-        {{$rowClass := ""}}
-        {{if eq $node.ColorMode "background"}} {{$rowClass = "row-bg-mode"}} {{end}}
+        {{if .QueryGroups}}
+            {{$thClass := "text-left p-3 font-bold sticky top-0 bg-surface z-10 text-accent font-mono"}}
+            {{$tdPadding := "p-3"}}
+            {{$tableTextSize := "text-xs md:text-sm"}}
+            {{if and $node.Compact $node.ScaleContent}}
+                {{$thClass = "text-left py-0.5 px-2 font-bold sticky top-0 bg-surface z-10 text-accent font-mono text-base md:text-lg leading-none"}}
+                {{$tdPadding = "py-0.5 px-2 text-base md:text-lg leading-none"}}
+                {{$tableTextSize = "text-base md:text-lg leading-none"}}
+            {{else if $node.Compact}}
+                {{$thClass = "text-left py-1 px-2 font-bold sticky top-0 bg-surface z-10 text-accent font-mono text-sm"}}
+                {{$tdPadding = "py-1 px-2 text-sm"}}
+                {{$tableTextSize = "text-sm"}}
+            {{else if $node.ScaleContent}}
+                {{$thClass = "text-left p-3 font-bold sticky top-0 bg-surface z-10 text-accent font-mono text-base md:text-lg"}}
+                {{$tdPadding = "p-3 text-base md:text-lg"}}
+                {{$tableTextSize = "text-base md:text-lg"}}
+            {{end}}
 
-        <div class="overflow-auto max-h-full">
-            <table class="w-full border-collapse text-xs md:text-sm">
-                <thead>
-                    <tr class="border-b border-border-custom">
-                        {{range index .Results 0}}
-                            {{if not (shouldHideCol .Key $node)}}
-                                <th class="text-left p-3 font-bold sticky top-0 bg-surface z-10 text-accent font-mono">{{.Key}}</th>
-                            {{end}}
-                        {{end}}
-                    </tr>
-                </thead>
-                <tbody>
-                   {{range $index, $row := .Results}}
-                    {{$state := ""}}
-                    {{range $row}}
-                        {{$cellState := getWinner .Value .Key $node.Rules}}
-                        {{if ne $cellState ""}}
-                            {{$state = $cellState}}
-                        {{end}}
-                    {{end}}
-                    
-                    {{$trClass := ""}}
-                    {{if eq $node.ColorMode "background"}}
-                        {{if eq $state "danger"}}
-                            {{$trClass = "bg-danger/20 text-danger border-b border-border-custom font-bold"}}
-                        {{else if eq $state "warning"}}
-                            {{$trClass = "bg-warning/20 text-warning border-b border-border-custom"}}
-                        {{else if eq $state "success"}}
-                            {{$trClass = "bg-success/20 text-success border-b border-border-custom"}}
-                        {{else}}
-                            {{$trClass = "border-b border-border-custom"}}
-                        {{end}}
-                    {{else}}
-                        {{$trClass = "border-b border-border-custom"}}
-                    {{end}}
-                    
-                    <tr class="{{$trClass}} hover:bg-white/5 transition {{if and (mod $index 2) (ne $node.ColorMode "background")}}bg-white/[0.02]{{end}}">
-                        {{range $row}}
-                            {{if not (shouldHideCol .Key $node)}}
-                                {{$cellState := getWinner .Value .Key $node.Rules}}
-                                {{$tdClass := "p-3 font-mono"}}
-                                {{if ne $node.ColorMode "background"}}
-                                    {{if eq $cellState "danger"}}{{$tdClass = "p-3 font-mono text-danger font-bold"}}{{end}}
-                                    {{if eq $cellState "warning"}}{{$tdClass = "p-3 font-mono text-warning font-bold"}}{{end}}
-                                    {{if eq $cellState "success"}}{{$tdClass = "p-3 font-mono text-success font-bold"}}{{end}}
+            {{range $gIdx, $g := .QueryGroups}}
+                {{$q := $g.Query}}
+                {{if $g.Results}}
+                {{$rowClass := ""}}
+                {{if eq $node.ColorMode "background"}} {{$rowClass = "row-bg-mode"}} {{end}}
+
+                <div class="overflow-auto max-h-full mb-6">
+                    <table class="w-full border-collapse {{$tableTextSize}}">
+                        <thead>
+                            <tr class="border-b border-border-custom">
+                                {{range index $g.Results 0}}
+                                    {{if not (shouldHideCol .Key $q $node.HideThresholdCols)}}
+                                        <th class="{{$thClass}}">{{.Key}}</th>
+                                    {{end}}
                                 {{end}}
-                                <td class="{{$tdClass}}">{{.Value}}</td>
+                            </tr>
+                        </thead>
+                        <tbody>
+                           {{range $index, $row := $g.Results}}
+                            {{$state := ""}}
+                            {{range $row}}
+                                {{$cellState := getWinner .Value .Key $q.Rules}}
+                                {{if ne $cellState ""}}
+                                    {{$state = $cellState}}
+                                {{end}}
                             {{end}}
-                        {{end}}
-                    </tr>
-                {{end}} 
-                </tbody>
-            </table>
-        </div>
+                            
+                            {{$trClass := ""}}
+                            {{if eq $node.ColorMode "background"}}
+                                {{if eq $state "danger"}}
+                                    {{$trClass = "bg-danger/20 text-danger border-b border-border-custom font-bold"}}
+                                {{else if eq $state "warning"}}
+                                    {{$trClass = "bg-warning/20 text-warning border-b border-border-custom"}}
+                                {{else if eq $state "success"}}
+                                    {{$trClass = "bg-success/20 text-success border-b border-border-custom"}}
+                                {{else}}
+                                    {{$trClass = "border-b border-border-custom"}}
+                                {{end}}
+                            {{else}}
+                                {{$trClass = "border-b border-border-custom"}}
+                            {{end}}
+                            
+                            <tr class="{{$trClass}} hover:bg-white/5 transition {{if and (mod $index 2) (ne $node.ColorMode "background")}}bg-white/[0.02]{{end}}">
+                                {{range $row}}
+                                    {{if not (shouldHideCol .Key $q $node.HideThresholdCols)}}
+                                        {{$cellState := getWinner .Value .Key $q.Rules}}
+                                        {{$tdClass := printf "%s font-mono" $tdPadding}}
+                                        {{if ne $node.ColorMode "background"}}
+                                            {{if eq $cellState "danger"}}{{$tdClass = printf "%s text-danger font-bold" $tdClass}}{{end}}
+                                            {{if eq $cellState "warning"}}{{$tdClass = printf "%s text-warning font-bold" $tdClass}}{{end}}
+                                            {{if eq $cellState "success"}}{{$tdClass = printf "%s text-success font-bold" $tdClass}}{{end}}
+                                        {{end}}
+                                        <td class="{{$tdClass}}">{{.Value}}</td>
+                                    {{end}}
+                                {{end}}
+                            </tr>
+                        {{end}} 
+                        </tbody>
+                    </table>
+                </div>
+                {{end}}
+            {{end}}
         {{else}}
             <div class="flex items-center justify-center h-full text-gray-500 font-mono text-xs p-4">No results</div>
         {{end}}
 
     {{else}}
         {{/* --- Status Panel (Multi-Grid) --- */}}
-        <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] auto-rows-[80px] gap-2 p-2 min-h-full">
-            {{range .Results}}
-                {{$val := ""}}
-                {{$label := ""}}
-                {{range .}}
-                    {{if eq .Key $node.ValueKey}}{{$val = .Value}}{{end}}
-                    {{if eq .Key $node.LabelKey}}{{$label = .Value}}{{end}}
-                {{end}}
-                {{if eq $label ""}}{{range .}}{{if eq .Key "name"}}{{$label = .Value}}{{end}}{{end}}{{end}}
-
-                {{$state := getWinner $val $node.ValueKey $node.Rules}}
-                
-                {{$tileClass := "rounded flex flex-col justify-center items-center p-2 border transition duration-300 @container/tile"}}
-                
-                {{if eq $node.ColorMode "background"}}
-                    {{if eq $state "danger"}}
-                        {{$tileClass = printf "%s bg-danger/20 border-danger/60 text-danger pulse-slow" $tileClass}}
-                    {{else if eq $state "warning"}}
-                        {{$tileClass = printf "%s bg-warning/20 border-warning/60 text-warning" $tileClass}}
-                    {{else if eq $state "success"}}
-                        {{$tileClass = printf "%s bg-success/20 border-success/60 text-success" $tileClass}}
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] auto-rows-fr {{if $node.Compact}}gap-1 p-1{{else}}gap-2 p-2{{end}} h-full w-full">
+            {{range $gIdx, $g := .QueryGroups}}
+                {{$q := $g.Query}}
+                {{range $g.Results}}
+                    {{$val := ""}}
+                    {{$label := ""}}
+                    {{$hasLabel := false}}
+                    {{range .}}
+                        {{if eq .Key $q.ValueKey}}{{$val = .Value}}{{end}}
+                        {{if and (eq $q.CustomLabel "") (eq .Key $q.LabelKey)}}
+                            {{$label = .Value}}
+                            {{$hasLabel = true}}
+                        {{end}}
+                    {{end}}
+                    {{if ne $q.CustomLabel ""}}
+                        {{$label = $q.CustomLabel}}
+                    {{else if not $hasLabel}}
+                        {{range .}}{{if eq .Key "name"}}{{$label = .Value}}{{end}}{{end}}
+                    {{end}}
+ 
+                    {{$state := getWinner $val $q.ValueKey $q.Rules}}
+                    
+                    {{$flexDir := "flex-col"}}
+                    {{$tileLayout := "status-tile-col"}}
+                    {{if eq $node.LabelPosition "left"}}
+                        {{$flexDir = "flex-row gap-1"}}
+                        {{$tileLayout = "status-tile-row"}}
+                    {{end}}
+ 
+                    {{$tileClass := printf "rounded flex %s %s justify-center items-center border transition duration-300" $flexDir $tileLayout}}
+                    {{if $node.ScaleContent}}
+                        {{$tileClass = printf "%s status-tile-container" $tileClass}}
+                    {{end}}
+                    {{if $node.Compact}}
+                        {{$tileClass = printf "%s py-0.5 px-1.5" $tileClass}}
+                    {{else}}
+                        {{$tileClass = printf "%s p-2" $tileClass}}
+                    {{end}}
+                    
+                    {{if eq $node.ColorMode "background"}}
+                        {{if eq $state "danger"}}
+                            {{$tileClass = printf "%s bg-danger/20 border-danger/60 text-danger pulse-slow" $tileClass}}
+                        {{else if eq $state "warning"}}
+                            {{$tileClass = printf "%s bg-warning/20 border-warning/60 text-warning" $tileClass}}
+                        {{else if eq $state "success"}}
+                            {{$tileClass = printf "%s bg-success/20 border-success/60 text-success" $tileClass}}
+                        {{else}}
+                            {{$tileClass = printf "%s bg-surface border-border-custom text-fg" $tileClass}}
+                        {{end}}
                     {{else}}
                         {{$tileClass = printf "%s bg-surface border-border-custom text-fg" $tileClass}}
                     {{end}}
-                {{else}}
-                    {{$tileClass = printf "%s bg-surface border-border-custom text-fg" $tileClass}}
-                {{end}}
-                
-                {{$valClass := "font-bold tracking-tight mt-1 font-mono"}}
-                {{if ne $node.ColorMode "background"}}
-                    {{if eq $state "danger"}}
-                        {{$valClass = printf "%s text-danger pulse-slow" $valClass}}
-                    {{else if eq $state "warning"}}
-                        {{$valClass = printf "%s text-warning" $valClass}}
-                    {{else if eq $state "success"}}
-                        {{$valClass = printf "%s text-success" $valClass}}
+                    
+                    {{$valClass := "font-bold tracking-tight font-mono"}}
+                    {{if eq $node.LabelPosition "left"}}
+                        {{if $node.Compact}}
+                            {{$valClass = printf "%s mt-0 text-sm" $valClass}}
+                        {{else}}
+                            {{$valClass = printf "%s mt-0" $valClass}}
+                        {{end}}
+                    {{else}}
+                        {{if $node.Compact}}
+                            {{$valClass = printf "%s mt-0 text-sm" $valClass}}
+                        {{else}}
+                            {{$valClass = printf "%s mt-1" $valClass}}
+                        {{end}}
                     {{end}}
-                {{end}}
+                    {{if ne $node.ColorMode "background"}}
+                        {{if eq $state "danger"}}
+                            {{$valClass = printf "%s text-danger pulse-slow" $valClass}}
+                        {{else if eq $state "warning"}}
+                            {{$valClass = printf "%s text-warning" $valClass}}
+                        {{else if eq $state "success"}}
+                            {{$valClass = printf "%s text-success" $valClass}}
+                        {{end}}
+                    {{end}}
 
-                <div class="{{$tileClass}}">
-                    <span class="status-tile-label text-gray-500 font-bold text-[10px] uppercase tracking-wider font-mono">{{$label}}</span>
-                    {{if not $node.HideValue}}
-                        <span class="status-tile-value {{$valClass}}">
-                            {{$val}}<span class="text-xs text-gray-500 font-normal ml-0.5 font-mono">{{$node.Unit}}</span>
-                        </span>
-                    {{end}}
-                </div>
+                    <div class="{{$tileClass}}">
+                        <span class="status-tile-label text-gray-500 font-bold text-[10px] uppercase tracking-wider font-mono">{{$label}}</span>
+                        {{if not $node.HideValue}}
+                            <span class="status-tile-value {{$valClass}}">
+                                {{$val}}<span class="text-xs text-gray-500 font-normal ml-0.5 font-mono">{{$q.Unit}}</span>
+                            </span>
+                        {{end}}
+                    </div>
+                {{end}}
             {{else}}
                 <div class="flex items-center justify-center h-full text-gray-500 col-span-full font-mono text-xs p-4">No results</div>
             {{end}}

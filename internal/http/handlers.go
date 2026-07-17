@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -18,13 +19,39 @@ import (
 // handleIndex renders the list of all available dashboards.
 func (s *Server) handleIndex() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		groups, err := s.db.GetAllDashboardGroups()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		dashboards, err := s.db.GetAllDashboards()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		// Group dashboards
+		groupMap := make(map[int][]model.Dashboard)
+		var ungrouped []model.Dashboard
+
+		for _, d := range dashboards {
+			if d.GroupID > 0 {
+				groupMap[d.GroupID] = append(groupMap[d.GroupID], d)
+			} else {
+				ungrouped = append(ungrouped, d)
+			}
+		}
+
+		var activeGroups []model.DashboardGroup
+		for _, g := range groups {
+			g.Dashboards = groupMap[g.ID]
+			activeGroups = append(activeGroups, g)
+		}
+
 		s.render(w, r, "index.html", map[string]interface{}{
-			"Dashboards": dashboards,
+			"Groups":    activeGroups,
+			"Ungrouped": ungrouped,
+			"AllGroups": groups,
 		})
 	}
 }
@@ -190,29 +217,13 @@ func (s *Server) handleNodeCreate() http.HandlerFunc {
 			return
 		}
 
-		dashID, _ := strconv.Atoi(r.FormValue("dashboard_id"))
-		refreshInt, _ := strconv.Atoi(r.FormValue("refresh_interval"))
-		dsID, _ := strconv.Atoi(r.FormValue("datasource_id"))
-
-		node := model.Node{
-			DashboardID:        dashID,
-			DatasourceID:       dsID,
-			Slug:               r.FormValue("slug"),
-			Type:               r.FormValue("type"),
-			Title:              r.FormValue("title"),
-			Query:              r.FormValue("query"),
-			Unit:               r.FormValue("unit"),
-			LabelKey:           r.FormValue("label_key"),
-			ValueKey:           r.FormValue("value_key"),
-			ColorMode:          r.FormValue("color_mode"),
-			ScaleContent:       r.FormValue("scale_content") == "on",
-			HideValue:          r.FormValue("hide_value") == "on",
-			HideThresholdCols:  r.FormValue("hide_threshold_cols") == "on",
-			RefreshInterval:    refreshInt,
-			W:                  8,
-			H:                  4,
-			Rules:              s.parseRulesFromForm(r),
+		var node model.Node
+		if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		node.W = 48
+		node.H = 24
 
 		if err := s.db.CreateNode(node); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -237,23 +248,12 @@ func (s *Server) handleNodeEdit() http.HandlerFunc {
 			return
 		}
 
-		node, _ := s.db.GetNodeByID(id)
-		dsID, _ := strconv.Atoi(r.FormValue("datasource_id"))
-
-		node.Title = r.FormValue("title")
-		node.Slug = r.FormValue("slug")
-		node.Type = r.FormValue("type")
-		node.DatasourceID = dsID
-		node.Query = r.FormValue("query")
-		node.Unit = r.FormValue("unit")
-		node.LabelKey = r.FormValue("label_key")
-		node.ValueKey = r.FormValue("value_key")
-		node.ColorMode = r.FormValue("color_mode")
-		node.ScaleContent = r.FormValue("scale_content") == "on"
-		node.HideValue = r.FormValue("hide_value") == "on"
-		node.HideThresholdCols = r.FormValue("hide_threshold_cols") == "on"
-		node.RefreshInterval, _ = strconv.Atoi(r.FormValue("refresh_interval"))
-		node.Rules = s.parseRulesFromForm(r)
+		var node model.Node
+		if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		node.ID = id
 
 		if err := s.db.UpdateNode(node); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -330,18 +330,28 @@ func (s *Server) handleNodeData() http.HandlerFunc {
 			return
 		}
 
-		results, err := p.Fetch(node.Query)
-		if err != nil {
-			s.renderComponent(w, "node_error.html", fmt.Sprintf("Query failed: %v", err))
-			return
+		type QueryResultGroup struct {
+			Query   model.NodeQuery
+			Results []provider.Result
+		}
+
+		var queryGroups []QueryResultGroup
+
+		for _, q := range node.Queries {
+			res, err := p.Fetch(q.Query)
+			if err != nil {
+				s.renderComponent(w, "node_error.html", fmt.Sprintf("Query failed: %v", err))
+				return
+			}
+			queryGroups = append(queryGroups, QueryResultGroup{q, res})
 		}
 
 		payload := struct {
-			Node      model.Node
-			Dashboard model.Dashboard
-			Results   []provider.Result
-			Util      interface{}
-		}{node, dash, results, nil}
+			Node        model.Node
+			Dashboard   model.Dashboard
+			QueryGroups []QueryResultGroup
+			Util        interface{}
+		}{node, dash, queryGroups, nil}
 
 		s.renderComponent(w, "node_content.html", payload)
 	}
@@ -437,15 +447,32 @@ func (s *Server) handleIncomingWebhook() http.HandlerFunc {
 // getFuncs returns the helper functions available to our templates.
 func (s *Server) getFuncs() template.FuncMap {
 	return template.FuncMap{
+		"map": func(pairs ...interface{}) (map[string]interface{}, error) {
+			if len(pairs)%2 != 0 {
+				return nil, fmt.Errorf("invalid map call")
+			}
+			m := make(map[string]interface{})
+			for i := 0; i < len(pairs); i += 2 {
+				key, ok := pairs[i].(string)
+				if !ok {
+					return nil, fmt.Errorf("map keys must be strings")
+				}
+				m[key] = pairs[i+1]
+			}
+			return m, nil
+		},
+		"add": func(i, j int) int {
+			return i + j
+		},
 		"evaluate": util.Evaluate,
 		"mod": func(i, j int) int {
 			return i % j
 		},
-		"shouldHideCol": func(key string, node model.Node) bool {
-			if !node.HideThresholdCols {
+		"shouldHideCol": func(key string, q model.NodeQuery, hideThresholdCols bool) bool {
+			if !hideThresholdCols {
 				return false
 			}
-			for _, r := range node.Rules {
+			for _, r := range q.Rules {
 				if r.Property == key {
 					return true
 				}
@@ -489,7 +516,11 @@ func (s *Server) parseRulesFromForm(r *http.Request) []model.Rule {
 
 	rules := make([]model.Rule, 0)
 	for i := 0; i < len(ops); i++ {
-		if ops[i] != "" && vals[i] != "" {
+		if ops[i] != "" {
+			// Skip completely untouched default blank rule rows to avoid cluttering configuration.
+			if props[i] == "" && vals[i] == "" && ops[i] == "==" && states[i] == "success" {
+				continue
+			}
 			rules = append(rules, model.Rule{
 				Property: props[i],
 				Operator: ops[i],
@@ -503,6 +534,25 @@ func (s *Server) parseRulesFromForm(r *http.Request) []model.Rule {
 
 // --- Helpers for Rendering ---
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data interface{}) {
+	if m, ok := data.(map[string]interface{}); ok {
+		m["WriteMode"] = s.isWriteMode(r)
+	}
+
+	if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == "main-content" {
+		tmpl := template.New(name).Funcs(s.getFuncs())
+		tmpl, err := tmpl.ParseFS(web.FS, "templates/"+name)
+		if err != nil {
+			log.Printf("Template Parse Error: %v", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		err = tmpl.ExecuteTemplate(w, "content", data)
+		if err != nil {
+			log.Printf("Template Execution Error: %v", err)
+		}
+		return
+	}
+
 	tmpl := template.New("base").Funcs(s.getFuncs())
 	tmpl, err := tmpl.ParseFS(
 		web.FS,
@@ -513,10 +563,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 		log.Printf("Template Parse Error: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
-	}
-
-	if m, ok := data.(map[string]interface{}); ok {
-		m["WriteMode"] = s.isWriteMode(r)
 	}
 
 	err = tmpl.ExecuteTemplate(w, "base", data)
@@ -543,4 +589,248 @@ func (s *Server) renderComponent(w http.ResponseWriter, name string, data interf
 	if err != nil {
 		log.Printf("Template Execution Error: %v", err)
 	}
+}
+
+func (s *Server) handleDashboardClone() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		newName := r.FormValue("name")
+		newSlug := slugify(newName)
+
+		if err := s.db.CloneDashboard(id, newName, newSlug); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (s *Server) handleDashboardExport() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.URL.Query().Get("id"))
+		jsonData, err := s.db.GetDashboardExportData(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		
+		s.renderComponent(w, "export_modal.html", map[string]interface{}{
+			"JSON": jsonData,
+		})
+	}
+}
+
+func (s *Server) handleDashboardImport() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			s.renderComponent(w, "import_modal.html", nil)
+			return
+		}
+
+		jsonData := r.FormValue("json_data")
+		if err := s.db.ImportDashboardData(jsonData); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("HX-Redirect", "/")
+	}
+}
+
+func (s *Server) handleDashboardMoveUp() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		dashes, _ := s.db.GetAllDashboards()
+		var target model.Dashboard
+		var prev model.Dashboard
+		found := false
+		for _, d := range dashes {
+			if d.ID == id {
+				target = d
+				found = true
+				break
+			}
+			prev = d
+		}
+		if found && prev.ID > 0 && target.GroupID == prev.GroupID {
+			tw := target.Weight
+			target.Weight = prev.Weight
+			prev.Weight = tw
+			_ = s.db.UpdateDashboard(target)
+			_ = s.db.UpdateDashboard(prev)
+		}
+		w.Header().Set("HX-Refresh", "true")
+	}
+}
+
+func (s *Server) handleDashboardMoveDown() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		dashes, _ := s.db.GetAllDashboards()
+		var target model.Dashboard
+		var next model.Dashboard
+		found := false
+		for i, d := range dashes {
+			if d.ID == id {
+				target = d
+				if i+1 < len(dashes) {
+					next = dashes[i+1]
+				}
+				found = true
+				break
+			}
+		}
+		if found && next.ID > 0 && target.GroupID == next.GroupID {
+			tw := target.Weight
+			target.Weight = next.Weight
+			next.Weight = tw
+			_ = s.db.UpdateDashboard(target)
+			_ = s.db.UpdateDashboard(next)
+		}
+		w.Header().Set("HX-Refresh", "true")
+	}
+}
+
+func (s *Server) handleDashboardMoveGroup() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		grpIDStr := r.FormValue("group_id")
+		
+		groupID := 0
+		if grpIDStr != "" && grpIDStr != "0" {
+			groupID, _ = strconv.Atoi(grpIDStr)
+		}
+
+		maxWeight := 0
+		dashes, _ := s.db.GetAllDashboards()
+		for _, d := range dashes {
+			if d.GroupID == groupID {
+				if d.Weight > maxWeight {
+					maxWeight = d.Weight
+				}
+			}
+		}
+
+		var groupIDPtr *int = nil
+		if groupID > 0 {
+			groupIDPtr = &groupID
+		}
+
+		if err := s.db.UpdateDashboardGroupAssociation(id, groupIDPtr, maxWeight+1); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (s *Server) handleGroupCreate() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.FormValue("name")
+		if err := s.db.CreateDashboardGroup(name); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (s *Server) handleGroupDelete() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		if err := s.db.DeleteDashboardGroup(id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("HX-Refresh", "true")
+	}
+}
+
+func (s *Server) handleGroupRename() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		name := r.FormValue("name")
+
+		grps, _ := s.db.GetAllDashboardGroups()
+		weight := 0
+		for _, g := range grps {
+			if g.ID == id {
+				weight = g.Weight
+				break
+			}
+		}
+
+		if err := s.db.UpdateDashboardGroup(id, name, weight); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (s *Server) handleGroupMoveUp() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		grps, _ := s.db.GetAllDashboardGroups()
+		var target model.DashboardGroup
+		var prev model.DashboardGroup
+		found := false
+		for _, g := range grps {
+			if g.ID == id {
+				target = g
+				found = true
+				break
+			}
+			prev = g
+		}
+		if found && prev.ID > 0 {
+			tw := target.Weight
+			target.Weight = prev.Weight
+			prev.Weight = tw
+			_ = s.db.UpdateDashboardGroup(target.ID, target.Name, target.Weight)
+			_ = s.db.UpdateDashboardGroup(prev.ID, prev.Name, prev.Weight)
+		}
+		w.Header().Set("HX-Refresh", "true")
+	}
+}
+
+func (s *Server) handleGroupMoveDown() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.FormValue("id"))
+		grps, _ := s.db.GetAllDashboardGroups()
+		var target model.DashboardGroup
+		var next model.DashboardGroup
+		found := false
+		for i, g := range grps {
+			if g.ID == id {
+				target = g
+				if i+1 < len(grps) {
+					next = grps[i+1]
+				}
+				found = true
+				break
+			}
+		}
+		if found && next.ID > 0 {
+			tw := target.Weight
+			target.Weight = next.Weight
+			next.Weight = tw
+			_ = s.db.UpdateDashboardGroup(target.ID, target.Name, target.Weight)
+			_ = s.db.UpdateDashboardGroup(next.ID, next.Name, next.Weight)
+		}
+		w.Header().Set("HX-Refresh", "true")
+	}
+}
+
+func slugify(s string) string {
+	s = strings.ToLower(s)
+	var res []rune
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			res = append(res, r)
+		} else if r == ' ' || r == '-' || r == '_' {
+			res = append(res, '-')
+		}
+	}
+	return strings.Trim(string(res), "-")
 }

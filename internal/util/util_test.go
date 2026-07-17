@@ -49,6 +49,14 @@ func TestEvaluate_BooleanNormalization(t *testing.T) {
 		{"offline", "contains", "line", true},
 		{"", "empty", "", true},
 		{nil, "empty", "", true},
+		{nil, "==", "", true},
+		{"", "==", "", true},
+		{nil, "!=", "", false},
+		{"", "!=", "", false},
+		{"", "==", "something", false},
+		{nil, "==", "something", false},
+		{"something", "!=", "", true},
+		{nil, "!=", "something", true},
 	}
 
 	for _, tc := range tests {

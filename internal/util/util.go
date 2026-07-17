@@ -10,7 +10,15 @@ import (
 // It supports numeric comparisons (>, <, >=, <=) and string/existence checks (==, !=, contains, empty).
 func Evaluate(resultVal interface{}, operator string, target string) bool {
 	// Convert the result value to a string for baseline comparison
-	valStr := fmt.Sprintf("%v", resultVal)
+	var valStr string
+	if resultVal == nil {
+		valStr = ""
+	} else {
+		valStr = fmt.Sprintf("%v", resultVal)
+		if valStr == "<nil>" {
+			valStr = ""
+		}
+	}
 
 	switch operator {
 	case "==":
@@ -32,7 +40,7 @@ func Evaluate(resultVal interface{}, operator string, target string) bool {
 	case "contains":
 		return strings.Contains(valStr, target)
 	case "empty":
-		return valStr == "" || valStr == "<nil>"
+		return valStr == ""
 	case ">", "<", ">=", "<=":
 		return compareNumeric(valStr, operator, target)
 	default:

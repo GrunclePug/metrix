@@ -1,10 +1,14 @@
 {{define "content"}}
 
-<div id="grid" class="grid auto-rows-[50px] grid-flow-row-dense gap-2 p-8 min-h-[calc(100vh-80px)]" style="grid-template-columns: repeat(24, minmax(0, 1fr));">
+<div id="grid" class="grid auto-rows-[12px] grid-flow-row-dense gap-2 p-8 min-h-[calc(100vh-80px)]" style="grid-template-columns: repeat(96, minmax(0, 1fr));">
     {{range .Nodes}}
     <div id="node-{{.ID}}" 
          class="grid-stack-item bg-surface border border-border-custom rounded flex flex-col overflow-hidden z-[1] transition duration-200" 
          data-id="{{.ID}}"
+         data-x="{{.X}}"
+         data-y="{{.Y}}"
+         data-w="{{.W}}"
+         data-h="{{.H}}"
          style="grid-column: {{.X}} / span {{.W}}; grid-row: {{.Y}} / span {{.H}};">
         
         <div id="wrapper-{{.ID}}" class="flex flex-col h-full relative node-wrapper">
@@ -81,14 +85,10 @@ document.addEventListener('mousedown', function(e) {
     startX = e.clientX;
     startY = e.clientY;
 
-    const style = window.getComputedStyle(item);
-    const colStyles = style.gridColumn.split('/');
-    const rowStyles = style.gridRow.split('/');
-    
-    startGridX = parseInt(colStyles[0]) || 1;
-    startGridY = parseInt(rowStyles[0]) || 1;
-    startW = parseInt(colStyles[1]?.replace('span', '')) || 1;
-    startH = parseInt(rowStyles[1]?.replace('span', '')) || 1;
+    startGridX = parseInt(item.getAttribute('data-x')) || 1;
+    startGridY = parseInt(item.getAttribute('data-y')) || 1;
+    startW = parseInt(item.getAttribute('data-w')) || 1;
+    startH = parseInt(item.getAttribute('data-h')) || 1;
 
     if (e.target.classList.contains('resizer')) {
         isResizing = true;
@@ -104,40 +104,43 @@ document.addEventListener('mousemove', function(e) {
     if (!activeItem) return;
 
     const grid = document.getElementById('grid');
-    const colWidth = grid.offsetWidth / 24;
-    const rowHeight = 58; 
+    const colWidth = grid.offsetWidth / 96;
+    const rowHeight = 20; 
 
     if (isResizing) {
         const diffX = e.clientX - startX;
         const diffY = e.clientY - startY;
 
-        const newW = Math.max(1, Math.min(24 - startGridX + 1, startW + Math.round(diffX / colWidth)));
+        const newW = Math.max(1, Math.min(96 - startGridX + 1, startW + Math.round(diffX / colWidth)));
         const newH = Math.max(1, startH + Math.round(diffY / rowHeight));
 
         activeItem.style.gridColumn = `${startGridX} / span ${newW}`;
         activeItem.style.gridRow = `${startGridY} / span ${newH}`;
+        
+        activeItem.setAttribute('data-w', newW);
+        activeItem.setAttribute('data-h', newH);
     } else if (isMoving) {
         const rect = grid.getBoundingClientRect();
         const mouseX = e.clientX - rect.left;
         const mouseY = e.clientY - rect.top;
 
-        const newX = Math.max(1, Math.min(24 - startW + 1, Math.floor(mouseX / colWidth) + 1));
+        const newX = Math.max(1, Math.min(96 - startW + 1, Math.floor(mouseX / colWidth) + 1));
         const newY = Math.max(1, Math.floor(mouseY / rowHeight) + 1);
 
         activeItem.style.gridColumn = `${newX} / span ${startW}`;
         activeItem.style.gridRow = `${newY} / span ${startH}`;
+        
+        activeItem.setAttribute('data-x', newX);
+        activeItem.setAttribute('data-y', newY);
     }
 });
 
 document.addEventListener('mouseup', function() {
     if (activeItem && (isMoving || isResizing)) {
-        const colParts = activeItem.style.gridColumn.split('/');
-        const rowParts = activeItem.style.gridRow.split('/');
-        
-        const x = parseInt(colParts[0]) || 1;
-        const y = parseInt(rowParts[0]) || 1;
-        const w = parseInt(colParts[1]?.replace('span', '')) || 1;
-        const h = parseInt(rowParts[1]?.replace('span', '')) || 1;
+        const x = parseInt(activeItem.getAttribute('data-x')) || 1;
+        const y = parseInt(activeItem.getAttribute('data-y')) || 1;
+        const w = parseInt(activeItem.getAttribute('data-w')) || 1;
+        const h = parseInt(activeItem.getAttribute('data-h')) || 1;
 
         htmx.ajax('POST', '/api/node/move', {
             values: { id: activeItem.getAttribute('data-id'), x, y, w, h, weight: 0 },

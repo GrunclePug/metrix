@@ -1,7 +1,8 @@
 <div class="fixed inset-0 bg-black/80 flex items-center justify-center z-50" onclick="this.remove()">
     <div class="bg-surface border border-border-custom rounded-lg p-8 w-[90%] max-w-[700px] max-h-[90vh] shadow-2xl flex flex-col overflow-hidden" onclick="event.stopPropagation()">
         <h2 class="text-2xl font-bold mb-6 text-fg">{{if .Node.ID}}Edit{{else}}New{{end}} Node</h2>
-        <form hx-post="{{if .Node.ID}}/n/edit/{{.Node.ID}}{{else}}/n/create{{end}}" class="flex flex-col gap-4 overflow-y-auto pr-2">
+        
+        <form id="node-form" data-action-url="{{if .Node.ID}}/n/edit/{{.Node.ID}}{{else}}/n/create{{end}}" class="flex flex-col gap-4 overflow-y-auto pr-2">
             <input type="hidden" name="dashboard_id" value="{{if .Node.DashboardID}}{{.Node.DashboardID}}{{else}}{{.DashboardID}}{{end}}">
             
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -33,7 +34,7 @@
                     <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Datasource</label>
                     <div class="relative">
                         <select name="datasource_id" class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
-                            <option value="">-- None (Local/Offline) --</option>
+                            <option value="0">-- None (Local/Offline) --</option>
                             {{$selectedID := .Node.DatasourceID}}
                             {{range .Datasources}}
                                 <option value="{{.ID}}" {{if eq .ID $selectedID}}selected{{end}}>{{.Name}} ({{.Type}})</option>
@@ -45,34 +46,25 @@
                     </div>
                 </div>
 
-                <div class="md:col-span-2">
-                    <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Query / Request Path</label>
-                    <textarea name="query" required rows="3" placeholder="MySQL: SELECT server, status FROM monitoring...&#10;InfluxDB: Flux Query&#10;JSON API: Endpoint Path (e.g. /api/v1/status)"
-                              class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">{{.Node.Query}}</textarea>
-                </div>
-
-                <div>
-                    <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Label Key</label>
-                    <input type="text" name="label_key" value="{{.Node.LabelKey}}" placeholder="e.g. server"
-                           class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
-                </div>
-                <div>
-                    <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Value Key</label>
-                    <input type="text" name="value_key" value="{{.Node.ValueKey}}" placeholder="e.g. status"
-                           class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
-                </div>
-
-                <div>
-                    <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Unit</label>
-                    <input type="text" name="unit" value="{{.Node.Unit}}" placeholder="%, ms, V"
-                           class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition">
-                </div>
                 <div>
                     <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Color Mode</label>
                     <div class="relative">
                         <select name="color_mode" class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
                             <option value="text" {{if eq .Node.ColorMode "text"}}selected{{end}}>Text Only</option>
                             <option value="background" {{if eq .Node.ColorMode "background"}}selected{{end}}>Full Background</option>
+                        </select>
+                        <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-accent">
+                            ▼
+                        </div>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Label Position (Status Panel)</label>
+                    <div class="relative">
+                        <select name="label_position" class="w-full p-3 bg-bg border border-border-custom rounded text-fg font-mono focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                            <option value="above" {{if eq .Node.LabelPosition "above"}}selected{{end}}>Above Value</option>
+                            <option value="left" {{if eq .Node.LabelPosition "left"}}selected{{end}}>Left of Value</option>
                         </select>
                         <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-accent">
                             ▼
@@ -103,48 +95,118 @@
                            class="w-4 h-4 bg-bg border border-border-custom rounded text-accent focus:ring-accent focus:ring-1">
                     Hide Threshold Cols
                 </label>
+                <label class="flex items-center gap-2 text-xs font-bold font-mono cursor-pointer select-none">
+                    <input type="checkbox" name="compact" {{if .Node.Compact}}checked{{end}}
+                           class="w-4 h-4 bg-bg border border-border-custom rounded text-accent focus:ring-accent focus:ring-1">
+                    Compact Panel
+                </label>
             </div>
 
-            <hr class="border-border-custom my-4">
+            <hr class="border-border-custom my-2">
             
-            <h3 class="text-lg font-bold">Rules & Thresholds</h3>
-            <div id="rules-container" class="flex flex-col gap-2">
-                {{range .Node.Rules}}
-                <div class="rule-row grid grid-cols-12 gap-2 items-center">
-                    <input type="text" name="rule_property[]" value="{{.Property}}" placeholder="Key"
-                           class="col-span-3 p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
-                    <div class="col-span-2 relative">
-                        <select name="rule_operator[]" class="w-full p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
-                            <option value="==" {{if eq .Operator "=="}}selected{{end}}>==</option>
-                            <option value="!=" {{if eq .Operator "!="}}selected{{end}}>!=</option>
-                            <option value=">"  {{if eq .Operator ">"}}selected{{end}}>></option>
-                            <option value="<"  {{if eq .Operator "<"}}selected{{end}}><</option>
-                            <option value="contains" {{if eq .Operator "contains"}}selected{{end}}>contains</option>
-                        </select>
-                        <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-accent text-[10px]">
-                            ▼
+            <div class="flex justify-between items-center">
+                <h3 class="text-lg font-bold">Queries</h3>
+                <button type="button" onclick="addQueryCard()" class="px-3 py-1 bg-accent text-white font-mono text-xs rounded hover:brightness-110 transition cursor-pointer">
+                    + Add Query
+                </button>
+            </div>
+
+            <div id="queries-list" class="flex flex-col gap-6 max-h-[450px] overflow-y-auto p-2 border border-border-custom/50 rounded bg-bg/50">
+                {{range $qIdx, $q := .Node.Queries}}
+                <div class="query-card border border-border-custom bg-bg rounded-lg p-5 flex flex-col gap-4 relative" ondragover="allowDropQuery(event)" ondrop="dropQuery(event)">
+                    <!-- Header -->
+                    <div class="flex justify-between items-center bg-white/5 p-2 rounded cursor-move query-header">
+                        <div class="flex items-center gap-2 overflow-hidden mr-2">
+                            <span class="drag-handle text-gray-500 cursor-grab text-lg select-none px-1"
+                                  onmousedown="this.closest('.query-card').setAttribute('draggable', 'true')"
+                                  onmouseup="this.closest('.query-card').removeAttribute('draggable')"
+                                  ondragend="this.closest('.query-card').removeAttribute('draggable')">☰</span>
+                            <span class="font-bold font-mono text-xs text-accent query-title whitespace-nowrap">Query #{{add $qIdx 1}}</span>
+                            <span class="text-[10px] text-gray-400 font-mono select-none query-preview truncate max-w-[200px] ml-2"></span>
+                        </div>
+                        <div class="flex items-center gap-1.5 whitespace-nowrap">
+                            <button type="button" onclick="moveQueryUp(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▲</button>
+                            <button type="button" onclick="moveQueryDown(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▼</button>
+                            <button type="button" onclick="toggleQueryCollapse(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] collapse-btn cursor-pointer">▼</button>
+                            <button type="button" onclick="this.closest('.query-card').remove(); updateQueryNumbers();" class="p-1 bg-danger hover:brightness-110 text-white rounded text-[10px] cursor-pointer">✕</button>
                         </div>
                     </div>
-                    <input type="text" name="rule_value[]" value="{{.Value}}" placeholder="Target"
-                           class="col-span-3 p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
-                    <div class="col-span-3 relative">
-                        <select name="rule_state[]" class="w-full p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
-                            <option value="success" {{if eq .State "success"}}selected{{end}}>Success</option>
-                            <option value="warning" {{if eq .State "warning"}}selected{{end}}>Warning</option>
-                            <option value="danger"  {{if eq .State "danger"}}selected{{end}}>Danger</option>
-                        </select>
-                        <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-accent text-[10px]">
-                            ▼
+                    
+                    <!-- Body -->
+                    <div class="query-body flex flex-col gap-4 hidden">
+                        <div>
+                            <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Query / Request Path</label>
+                            <textarea name="query_text" required rows="4" placeholder="MySQL: SELECT server, status FROM...&#10;InfluxDB: Flux Query&#10;JSON API: Endpoint Path"
+                                      oninput="updateQueryPreviews()"
+                                      class="w-full p-3 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">{{$q.Query}}</textarea>
+                        </div>
+                        
+                        <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+                            <div>
+                                <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Label Key</label>
+                                <input type="text" name="query_label_key" value="{{$q.LabelKey}}" placeholder="e.g. server"
+                                       class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                            </div>
+                            <div>
+                                <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Custom Label</label>
+                                <input type="text" name="query_custom_label" value="{{$q.CustomLabel}}" placeholder="e.g. My Static Label"
+                                       class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                            </div>
+                            <div>
+                                <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Value Key</label>
+                                <input type="text" name="query_value_key" value="{{$q.ValueKey}}" required placeholder="e.g. status"
+                                       class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                            </div>
+                            <div>
+                                <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Unit</label>
+                                <input type="text" name="query_unit" value="{{$q.Unit}}" placeholder="%, ms, V"
+                                       class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                            </div>
+                        </div>
+                        
+                        <div class="border-t border-border-custom/50 pt-3 mt-1">
+                            <label class="block mb-2 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Rules & Thresholds</label>
+                            <div class="rules-container flex flex-col gap-2 mb-2">
+                                {{range $q.Rules}}
+                                <div class="rule-row grid grid-cols-12 gap-2 items-center">
+                                    <input type="text" name="rule_property" value="{{.Property}}" placeholder="Key"
+                                           class="col-span-3 p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition">
+                                    <div class="col-span-2 relative">
+                                        <select name="rule_operator" class="w-full p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                                            <option value="==" {{if eq .Operator "=="}}selected{{end}}>==</option>
+                                            <option value="!=" {{if eq .Operator "!="}}selected{{end}}>!=</option>
+                                            <option value=">"  {{if eq .Operator ">"}}selected{{end}}>></option>
+                                            <option value="<"  {{if eq .Operator "<"}}selected{{end}}><</option>
+                                            <option value="contains" {{if eq .Operator "contains"}}selected{{end}}>contains</option>
+                                        </select>
+                                        <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1.5 text-accent text-[8px]">
+                                            ▼
+                                        </div>
+                                    </div>
+                                    <input type="text" name="rule_value" value="{{.Value}}" placeholder="Target"
+                                           class="col-span-3 p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition">
+                                    <div class="col-span-3 relative">
+                                        <select name="rule_state" class="w-full p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                                            <option value="success" {{if eq .State "success"}}selected{{end}}>Success</option>
+                                            <option value="warning" {{if eq .State "warning"}}selected{{end}}>Warning</option>
+                                            <option value="danger"  {{if eq .State "danger"}}selected{{end}}>Danger</option>
+                                        </select>
+                                        <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1.5 text-accent text-[8px]">
+                                            ▼
+                                        </div>
+                                    </div>
+                                    <button type="button" onclick="this.parentElement.remove()" class="col-span-1 p-1.5 bg-danger text-white rounded hover:brightness-110 transition flex items-center justify-center cursor-pointer">✕</button>
+                                </div>
+                                {{end}}
+                            </div>
+                            <button type="button" onclick="addRuleRowToQuery(this)" class="w-full py-1 bg-surface border border-border-custom/50 text-[11px] text-white font-mono rounded hover:bg-gray-700 transition cursor-pointer">
+                                + Add Rule
+                            </button>
                         </div>
                     </div>
-                    <button type="button" onclick="this.parentElement.remove()" class="col-span-1 p-2 bg-danger text-white rounded hover:brightness-110 transition flex items-center justify-center cursor-pointer">✕</button>
                 </div>
                 {{end}}
             </div>
-            
-            <button type="button" onclick="addRuleRow()" class="w-full py-2 bg-surface border border-border-custom text-white font-mono rounded hover:bg-gray-700 transition cursor-pointer">
-                + Add Rule
-            </button>
 
             <div class="flex justify-end gap-3 border-t border-border-custom pt-6 mt-6">
                 <button type="button" onclick="this.closest('.fixed').remove()"
@@ -156,35 +218,263 @@
     </div>
     
     <script>
-        function addRuleRow() {
-            const container = document.getElementById('rules-container');
+        function toggleQueryCollapse(btn) {
+            const card = btn.closest('.query-card');
+            const body = card.querySelector('.query-body');
+            body.classList.toggle('hidden');
+            btn.innerText = body.classList.contains('hidden') ? '▼' : '▲';
+        }
+
+        function updateQueryPreviews() {
+            document.querySelectorAll('.query-card').forEach((card) => {
+                const text = card.querySelector('textarea[name="query_text"]').value || "";
+                const preview = card.querySelector('.query-preview');
+                if (preview) {
+                    const shortText = text.trim().substring(0, 30).replace(/\n/g, ' ');
+                    preview.innerText = shortText ? `(${shortText}${text.length > 30 ? '...' : ''})` : '';
+                }
+            });
+        }
+
+        function updateQueryNumbers() {
+            document.querySelectorAll('.query-card').forEach((card, index) => {
+                card.querySelector('.query-title').innerText = `Query #${index + 1}`;
+            });
+            updateQueryPreviews();
+        }
+
+        function moveQueryUp(btn) {
+            const card = btn.closest('.query-card');
+            const prev = card.previousElementSibling;
+            if (prev && prev.classList.contains('query-card')) {
+                card.parentNode.insertBefore(card, prev);
+                updateQueryNumbers();
+            }
+        }
+
+        const list = document.getElementById('queries-list');
+
+        function moveQueryDown(btn) {
+            const card = btn.closest('.query-card');
+            const next = card.nextElementSibling;
+            if (next && next.classList.contains('query-card')) {
+                card.parentNode.insertBefore(next, card);
+                updateQueryNumbers();
+            }
+        }
+
+        let dragSrcEl = null;
+
+        function dragQuery(e) {
+            dragSrcEl = e.currentTarget;
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', ''); // Required for Firefox drag events
+        }
+
+        function allowDropQuery(e) {
+            e.preventDefault();
+        }
+
+        function dropQuery(e) {
+            e.preventDefault();
+            const targetCard = e.currentTarget;
+            if (targetCard && dragSrcEl && targetCard !== dragSrcEl) {
+                const list = document.getElementById('queries-list');
+                const children = Array.from(list.children);
+                const srcIdx = children.indexOf(dragSrcEl);
+                const targetIdx = children.indexOf(targetCard);
+                
+                if (srcIdx < targetIdx) {
+                    list.insertBefore(dragSrcEl, targetCard.nextSibling);
+                } else {
+                    list.insertBefore(dragSrcEl, targetCard);
+                }
+                updateQueryNumbers();
+            }
+        }
+
+        function addQueryCard() {
+            const container = document.getElementById('queries-list');
+            const card = document.createElement('div');
+            card.className = 'query-card border border-border-custom bg-bg rounded-lg p-5 flex flex-col gap-4 relative';
+            card.setAttribute('ondragover', 'allowDropQuery(event)');
+            card.setAttribute('ondrop', 'dropQuery(event)');
+            
+            card.innerHTML = `
+                <div class="flex justify-between items-center bg-white/5 p-2 rounded cursor-move query-header">
+                    <div class="flex items-center gap-2 overflow-hidden mr-2">
+                        <span class="drag-handle text-gray-500 cursor-grab text-lg select-none px-1"
+                              onmousedown="this.closest('.query-card').setAttribute('draggable', 'true')"
+                              onmouseup="this.closest('.query-card').removeAttribute('draggable')"
+                              ondragend="this.closest('.query-card').removeAttribute('draggable')">☰</span>
+                        <span class="font-bold font-mono text-xs text-accent query-title whitespace-nowrap">Query #</span>
+                        <span class="text-[10px] text-gray-400 font-mono select-none query-preview truncate max-w-[200px] ml-2"></span>
+                    </div>
+                    <div class="flex items-center gap-1.5 whitespace-nowrap">
+                        <button type="button" onclick="moveQueryUp(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▲</button>
+                        <button type="button" onclick="moveQueryDown(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] cursor-pointer">▼</button>
+                        <button type="button" onclick="toggleQueryCollapse(this)" class="p-1 bg-border-custom hover:bg-gray-700 text-white rounded text-[10px] collapse-btn cursor-pointer">▲</button>
+                        <button type="button" onclick="this.closest('.query-card').remove(); updateQueryNumbers();" class="p-1 bg-danger hover:brightness-110 text-white rounded text-[10px] cursor-pointer">✕</button>
+                    </div>
+                </div>
+                
+                <div class="query-body flex flex-col gap-4">
+                    <div>
+                        <label class="block mb-1 text-xs font-bold text-accent uppercase tracking-wider font-mono">Query / Request Path</label>
+                        <textarea name="query_text" required rows="4" placeholder="MySQL: SELECT server, status FROM...&#10;InfluxDB: Flux Query&#10;JSON API: Endpoint Path"
+                                  oninput="updateQueryPreviews()"
+                                  class="w-full p-3 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition"></textarea>
+                    </div>
+                    
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+                        <div>
+                            <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Label Key</label>
+                            <input type="text" name="query_label_key" placeholder="e.g. server"
+                                   class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                        </div>
+                        <div>
+                            <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Custom Label</label>
+                            <input type="text" name="query_custom_label" placeholder="e.g. My Static Label"
+                                   class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                        </div>
+                        <div>
+                            <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Value Key</label>
+                            <input type="text" name="query_value_key" required placeholder="e.g. status"
+                                   class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                        </div>
+                        <div>
+                            <label class="block mb-1 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Unit</label>
+                            <input type="text" name="query_unit" placeholder="%, ms, V"
+                                   class="w-full p-2 bg-surface border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                        </div>
+                    </div>
+                    
+                    <div class="border-t border-border-custom/50 pt-3 mt-1">
+                        <label class="block mb-2 text-[10px] font-bold text-accent uppercase tracking-wider font-mono">Rules & Thresholds</label>
+                        <div class="rules-container flex flex-col gap-2 mb-2"></div>
+                        <button type="button" onclick="addRuleRowToQuery(this)" class="w-full py-1 bg-surface border border-border-custom/50 text-[11px] text-white font-mono rounded hover:bg-gray-700 transition cursor-pointer">
+                            + Add Rule
+                        </button>
+                    </div>
+                </div>
+            `;
+            container.appendChild(card);
+            updateQueryNumbers();
+        }
+
+        function addRuleRowToQuery(btn) {
+            const rulesContainer = btn.closest('.query-body').querySelector('.rules-container');
             const row = document.createElement('div');
             row.className = 'rule-row grid grid-cols-12 gap-2 items-center';
             row.innerHTML = `
-                <input type="text" name="rule_property[]" placeholder="Key" class="col-span-3 p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                <input type="text" name="rule_property" placeholder="Key" class="col-span-3 p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition">
                 <div class="col-span-2 relative">
-                    <select name="rule_operator[]" class="w-full p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                    <select name="rule_operator" class="w-full p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
                         <option value="==">==</option><option value="!=">!=</option>
                         <option value=">">></option><option value="<"><</option>
                         <option value="contains">contains</option>
                     </select>
-                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-accent text-[10px]">
+                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1.5 text-accent text-[8px]">
                         ▼
                     </div>
                 </div>
-                <input type="text" name="rule_value[]" placeholder="Target" class="col-span-3 p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition">
+                <input type="text" name="rule_value" placeholder="Target" class="col-span-3 p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition">
                 <div class="col-span-3 relative">
-                    <select name="rule_state[]" class="w-full p-2 bg-bg border border-border-custom rounded text-fg font-mono text-sm focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
+                    <select name="rule_state" class="w-full p-1.5 bg-surface border border-border-custom rounded text-fg font-mono text-xs focus:border-accent focus:outline-none transition cursor-pointer appearance-none">
                         <option value="success">Success</option><option value="warning">Warning</option>
                         <option value="danger">Danger</option>
                     </select>
-                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-accent text-[10px]">
+                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-1.5 text-accent text-[8px]">
                         ▼
                     </div>
                 </div>
-                <button type="button" onclick="this.parentElement.remove()" class="col-span-1 p-2 bg-danger text-white rounded hover:brightness-110 transition flex items-center justify-center cursor-pointer">✕</button>
+                <button type="button" onclick="this.parentElement.remove()" class="col-span-1 p-1.5 bg-danger text-white rounded hover:brightness-110 transition flex items-center justify-center cursor-pointer">✕</button>
             `;
-            container.appendChild(row);
+            rulesContainer.appendChild(row);
         }
+
+        // Initialize previews on load
+        setTimeout(updateQueryPreviews, 100);
+
+        document.getElementById('node-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            
+            const form = e.target;
+            const node = {
+                DashboardID: parseInt(form.querySelector('input[name="dashboard_id"]').value) || 0,
+                DatasourceID: parseInt(form.querySelector('select[name="datasource_id"]').value) || 0,
+                Slug: form.querySelector('input[name="slug"]').value,
+                Type: form.querySelector('select[name="type"]').value,
+                Title: form.querySelector('input[name="title"]').value,
+                LabelPosition: form.querySelector('select[name="label_position"]').value,
+                ColorMode: form.querySelector('select[name="color_mode"]').value,
+                ScaleContent: form.querySelector('input[name="scale_content"]').checked,
+                HideValue: form.querySelector('input[name="hide_value"]').checked,
+                HideThresholdCols: form.querySelector('input[name="hide_threshold_cols"]').checked,
+                Compact: form.querySelector('input[name="compact"]').checked,
+                RefreshInterval: parseInt(form.querySelector('input[name="refresh_interval"]').value) || 0,
+                Queries: []
+            };
+            
+            const queryCards = form.querySelectorAll('.query-card');
+            queryCards.forEach((card, index) => {
+                const query = {
+                    Query: card.querySelector('textarea[name="query_text"]').value,
+                    LabelKey: card.querySelector('input[name="query_label_key"]').value,
+                    CustomLabel: card.querySelector('input[name="query_custom_label"]').value,
+                    ValueKey: card.querySelector('input[name="query_value_key"]').value,
+                    Unit: card.querySelector('input[name="query_unit"]').value,
+                    Weight: index,
+                    Rules: []
+                };
+                
+                const ruleRows = card.querySelectorAll('.rule-row');
+                ruleRows.forEach(row => {
+                    const prop = row.querySelector('input[name="rule_property"]').value;
+                    const op = row.querySelector('select[name="rule_operator"]').value;
+                    const val = row.querySelector('input[name="rule_value"]').value;
+                    const state = row.querySelector('select[name="rule_state"]').value;
+                    
+                    if (op) {
+                        query.Rules.push({
+                            Property: prop,
+                            Operator: op,
+                            Value: val,
+                            State: state
+                        });
+                    }
+                });
+                
+                node.Queries.push(query);
+            });
+            
+            const actionUrl = form.getAttribute('data-action-url');
+            fetch(actionUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(node)
+            }).then(res => {
+                if (res.ok) {
+                    window.location.reload();
+                } else {
+                    res.text().then(err => alert("Error saving node: " + err));
+                }
+            }).catch(err => {
+                alert("Request failed: " + err);
+            });
+        });
     </script>
+
+    {{if not .Node.ID}}
+    <script>
+        // Add first query card automatically for new node creation
+        setTimeout(() => {
+            if (document.querySelectorAll('.query-card').length === 0) {
+                addQueryCard();
+            }
+        }, 50);
+    </script>
+    {{end}}
 </div>
