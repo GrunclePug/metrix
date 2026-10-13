@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,7 +43,7 @@ func TestJSONAPIProvider_Fetch(t *testing.T) {
 		t.Fatalf("failed to create provider: %v", err)
 	}
 
-	results, err := provider.Fetch("/api/v1/status?group=core")
+	results, err := provider.Fetch(context.Background(), "/api/v1/status?group=core")
 	if err != nil {
 		t.Fatalf("Fetch failed: %v", err)
 	}

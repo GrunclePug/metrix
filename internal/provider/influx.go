@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -40,7 +41,7 @@ func NewInfluxProvider(dsn string) (*InfluxProvider, error) {
 	}, nil
 }
 
-func (p *InfluxProvider) Fetch(query string) ([]Result, error) {
+func (p *InfluxProvider) Fetch(ctx context.Context, query string) ([]Result, error) {
 	apiURL := fmt.Sprintf("%s/api/v2/query?org=%s", p.url, url.QueryEscape(p.org))
 
 	payload := map[string]interface{}{
@@ -52,7 +53,7 @@ func (p *InfluxProvider) Fetch(query string) ([]Result, error) {
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -68,22 +69,28 @@ func (p *InfluxProvider) Fetch(query string) ([]Result, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("influxdb query failed: %s - %s", resp.Status, string(respBody))
+		return nil, fmt.Errorf("influxdb query failed: %s - %s", resp.Status, readErrorBody(resp.Body))
 	}
 
-	reader := csv.NewReader(resp.Body)
-	reader.FieldsPerRecord = -1
-
-	records, err := reader.ReadAll()
+	respBody, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
 		return nil, err
 	}
 
+	reader := csv.NewReader(bytes.NewReader(respBody))
+	reader.FieldsPerRecord = -1
+
 	var results []Result
 	var headers []string
 
-	for _, record := range records {
+	for {
+		record, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 		if len(record) == 0 {
 			continue
 		}
@@ -96,7 +103,7 @@ func (p *InfluxProvider) Fetch(query string) ([]Result, error) {
 			continue
 		}
 
-		var row Result
+		row := make(Result, 0, len(headers))
 		for i, val := range record {
 			if i >= len(headers) {
 				break

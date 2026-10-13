@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/grunclepug/metrix/internal/model"
+	"github.com/grunclepug/metrix/internal/util"
 	_ "modernc.org/sqlite"
 )
 
@@ -19,294 +20,315 @@ type Store struct {
 }
 
 func New(dbPath string) (*Store, error) {
-	dsn := fmt.Sprintf("%s?_foreign_keys=on&_journal_mode=WAL", dbPath)
+	// Pragmas are applied to every new connection.
+	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open sqlite: %w", err)
 	}
 
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("failed to ping sqlite: %w", err)
 	}
 
 	db.SetMaxOpenConns(1)
 
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	return &Store{Conn: db}, nil
+}
+
+func migrate(db *sql.DB) error {
 	// Apply schema (will create tables if not exists)
 	if _, err := db.Exec(schema); err != nil {
-		return nil, fmt.Errorf("failed to apply schema: %w", err)
+		return fmt.Errorf("failed to apply schema: %w", err)
 	}
 
 	// Migration to double the grid size for twice-as-fine grids (version 2 and version 3)
 	var userVersion int
-	err = db.QueryRow("PRAGMA user_version").Scan(&userVersion)
-	if err == nil {
-		if userVersion < 2 {
-			if _, err := db.Exec("UPDATE metrix_nodes SET x = x * 2, y = y * 2, w = w * 2, h = h * 2"); err != nil {
-				return nil, fmt.Errorf("failed to migrate grid coordinates to version 2: %w", err)
-			}
+	if err := db.QueryRow("PRAGMA user_version").Scan(&userVersion); err != nil {
+		return fmt.Errorf("failed to get database version: %w", err)
+	}
+	if userVersion < 2 {
+		if _, err := db.Exec("UPDATE metrix_nodes SET x = x * 2, y = y * 2, w = w * 2, h = h * 2"); err != nil {
+			return fmt.Errorf("failed to migrate grid coordinates to version 2: %w", err)
 		}
-		if userVersion < 3 {
-			if _, err := db.Exec("UPDATE metrix_nodes SET x = x * 2, y = y * 2, w = w * 2, h = h * 2"); err != nil {
-				return nil, fmt.Errorf("failed to migrate grid coordinates to version 3: %w", err)
-			}
-			if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
-				return nil, fmt.Errorf("failed to update user_version: %w", err)
-			}
+	}
+	if userVersion < 3 {
+		if _, err := db.Exec("UPDATE metrix_nodes SET x = x * 2, y = y * 2, w = w * 2, h = h * 2"); err != nil {
+			return fmt.Errorf("failed to migrate grid coordinates to version 3: %w", err)
 		}
-		if userVersion < 4 {
-			// 1. Add query_id to metrix_rules
-			_, _ = db.Exec("ALTER TABLE metrix_rules ADD COLUMN query_id INTEGER")
-			
-			// 2. Migrate existing queries to metrix_node_queries and update rules
-			rows, err := db.Query("SELECT id, query, label_key, value_key, unit FROM metrix_nodes")
-			if err == nil {
-				defer rows.Close()
-				for rows.Next() {
-					var nodeID int
-					var query, labelKey, valueKey, unit sql.NullString
-					if err := rows.Scan(&nodeID, &query, &labelKey, &valueKey, &unit); err == nil {
-						qVal := ""
-						if query.Valid {
-							qVal = query.String
-						}
-						lkVal := ""
-						if labelKey.Valid {
-							lkVal = labelKey.String
-						}
-						vkVal := ""
-						if valueKey.Valid {
-							vkVal = valueKey.String
-						}
-						uVal := ""
-						if unit.Valid {
-							uVal = unit.String
-						}
-						
-						res, err := db.Exec("INSERT INTO metrix_node_queries (node_id, query, label_key, value_key, unit, weight) VALUES (?, ?, ?, ?, ?, 0)",
-							nodeID, qVal, lkVal, vkVal, uVal)
-						if err == nil {
-							queryID, _ := res.LastInsertId()
-							_, _ = db.Exec("UPDATE metrix_rules SET query_id = ? WHERE node_id = ?", queryID, nodeID)
-						}
-					}
-				}
-			}
-			
-			if _, err := db.Exec("PRAGMA user_version = 4"); err != nil {
-				return nil, fmt.Errorf("failed to update user_version: %w", err)
-			}
+		if _, err := db.Exec("PRAGMA user_version = 3"); err != nil {
+			return fmt.Errorf("failed to update user_version: %w", err)
+		}
+	}
+	if userVersion < 4 {
+		if err := migrateNodeQueries(db); err != nil {
+			return fmt.Errorf("failed to migrate node queries to version 4: %w", err)
+		}
+		if _, err := db.Exec("PRAGMA user_version = 4"); err != nil {
+			return fmt.Errorf("failed to update user_version: %w", err)
 		}
 	}
 
 	// Check if columns exist in metrix_nodes (migration)
-	var hasCol, hasHideThreshold, hasCompact, hasLabelPosition bool
-	rows, err := db.Query("PRAGMA table_info(metrix_nodes)")
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var cid int
-			var name, dtype string
-			var notnull, pk int
-			var dfltVal interface{}
-			if err := rows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err == nil {
-				if name == "datasource_id" {
-					hasCol = true
-				}
-				if name == "hide_threshold_cols" {
-					hasHideThreshold = true
-				}
-				if name == "compact" {
-					hasCompact = true
-				}
-				if name == "label_position" {
-					hasLabelPosition = true
-				}
+	nodeCols, err := columnNames(db, "metrix_nodes")
+	if err != nil {
+		return err
+	}
+	nodeColumnMigrations := []struct{ name, ddl string }{
+		{"datasource_id", "ALTER TABLE metrix_nodes ADD COLUMN datasource_id INTEGER REFERENCES metrix_datasources(id) ON DELETE SET NULL"},
+		{"hide_threshold_cols", "ALTER TABLE metrix_nodes ADD COLUMN hide_threshold_cols INTEGER DEFAULT 0"},
+		{"compact", "ALTER TABLE metrix_nodes ADD COLUMN compact INTEGER DEFAULT 0"},
+		{"label_position", "ALTER TABLE metrix_nodes ADD COLUMN label_position TEXT DEFAULT 'above'"},
+	}
+	for _, m := range nodeColumnMigrations {
+		if !nodeCols[m.name] {
+			if _, err := db.Exec(m.ddl); err != nil {
+				return fmt.Errorf("failed to add metrix_nodes.%s: %w", m.name, err)
 			}
 		}
-	}
-	if !hasCol {
-		_, _ = db.Exec("ALTER TABLE metrix_nodes ADD COLUMN datasource_id INTEGER REFERENCES metrix_datasources(id) ON DELETE SET NULL")
-	}
-	if !hasHideThreshold {
-		_, _ = db.Exec("ALTER TABLE metrix_nodes ADD COLUMN hide_threshold_cols INTEGER DEFAULT 0")
-	}
-	if !hasCompact {
-		_, _ = db.Exec("ALTER TABLE metrix_nodes ADD COLUMN compact INTEGER DEFAULT 0")
-	}
-	if !hasLabelPosition {
-		_, _ = db.Exec("ALTER TABLE metrix_nodes ADD COLUMN label_position TEXT DEFAULT 'above'")
 	}
 
 	// Rebuild metrix_nodes table if legacy query/value_key columns exist to remove constraints
-	var hasObsoleteQuery, hasObsoleteValueKey bool
-	infoRows, err := db.Query("PRAGMA table_info(metrix_nodes)")
-	if err == nil {
-		for infoRows.Next() {
-			var cid int
-			var name, dtype string
-			var notnull, pk int
-			var dfltVal interface{}
-			if err := infoRows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err == nil {
-				if name == "query" {
-					hasObsoleteQuery = true
-				}
-				if name == "value_key" {
-					hasObsoleteValueKey = true
-				}
-			}
-		}
-		infoRows.Close()
-	}
-
-	if hasObsoleteQuery || hasObsoleteValueKey {
-		// Disable foreign keys temporarily during table copy/drop
-		if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
-			return nil, fmt.Errorf("failed to disable foreign keys: %w", err)
-		}
-
-		tx, err := db.Begin()
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-
-		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS metrix_nodes_new (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			dashboard_id INTEGER NOT NULL,
-			datasource_id INTEGER,
-			slug TEXT UNIQUE NOT NULL,
-			type TEXT NOT NULL,
-			title TEXT NOT NULL,
-			label_position TEXT DEFAULT 'above',
-			color_mode TEXT DEFAULT 'text',
-			scale_content INTEGER DEFAULT 0,
-			hide_value INTEGER DEFAULT 0,
-			hide_threshold_cols INTEGER DEFAULT 0,
-			compact INTEGER DEFAULT 0,
-			refresh_interval INTEGER DEFAULT 0,
-			x INTEGER DEFAULT 0,
-			y INTEGER DEFAULT 0,
-			w INTEGER DEFAULT 48,
-			h INTEGER DEFAULT 24,
-			weight INTEGER DEFAULT 0,
-			FOREIGN KEY (dashboard_id) REFERENCES metrix_dashboards(id) ON DELETE CASCADE,
-			FOREIGN KEY (datasource_id) REFERENCES metrix_datasources(id) ON DELETE SET NULL
-		)`); err != nil {
-			return nil, fmt.Errorf("failed to create metrix_nodes_new: %w", err)
-		}
-
-		if _, err := tx.Exec(`INSERT INTO metrix_nodes_new (id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight)
-			SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight FROM metrix_nodes`); err != nil {
-			return nil, fmt.Errorf("failed to copy data to metrix_nodes_new: %w", err)
-		}
-
-		if _, err := tx.Exec("DROP TABLE metrix_nodes"); err != nil {
-			return nil, fmt.Errorf("failed to drop old metrix_nodes: %w", err)
-		}
-
-		if _, err := tx.Exec("ALTER TABLE metrix_nodes_new RENAME TO metrix_nodes"); err != nil {
-			return nil, fmt.Errorf("failed to rename metrix_nodes_new: %w", err)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-
-		if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
-			return nil, fmt.Errorf("failed to re-enable foreign keys: %w", err)
+	if nodeCols["query"] || nodeCols["value_key"] {
+		if err := rebuildNodesTable(db); err != nil {
+			return err
 		}
 	}
 
 	// Check if custom_label exists in metrix_node_queries (migration)
-	var hasCustomLabel bool
-	qrows, qerr := db.Query("PRAGMA table_info(metrix_node_queries)")
-	if qerr == nil {
-		defer qrows.Close()
-		for qrows.Next() {
-			var cid int
-			var name, dtype string
-			var notnull, pk int
-			var dfltVal interface{}
-			if err := qrows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err == nil {
-				if name == "custom_label" {
-					hasCustomLabel = true
-				}
-			}
-		}
+	queryCols, err := columnNames(db, "metrix_node_queries")
+	if err != nil {
+		return err
 	}
-	if !hasCustomLabel {
-		_, _ = db.Exec("ALTER TABLE metrix_node_queries ADD COLUMN custom_label TEXT")
+	if !queryCols["custom_label"] {
+		if _, err := db.Exec("ALTER TABLE metrix_node_queries ADD COLUMN custom_label TEXT"); err != nil {
+			return fmt.Errorf("failed to add metrix_node_queries.custom_label: %w", err)
+		}
 	}
 
 	// 1. Create metrix_dashboard_groups if not exists (migration)
-	_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS metrix_dashboard_groups (
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS metrix_dashboard_groups (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL,
 		weight INTEGER DEFAULT 0
-	)`)
+	)`); err != nil {
+		return fmt.Errorf("failed to create metrix_dashboard_groups: %w", err)
+	}
 
 	// 2. Check columns in metrix_dashboards (migration)
-	var hasGroupID, hasDashboardWeight bool
-	drows, derr := db.Query("PRAGMA table_info(metrix_dashboards)")
-	if derr == nil {
-		defer drows.Close()
-		for drows.Next() {
-			var cid int
-			var name, dtype string
-			var notnull, pk int
-			var dfltVal interface{}
-			if err := drows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err == nil {
-				if name == "group_id" {
-					hasGroupID = true
-				}
-				if name == "weight" {
-					hasDashboardWeight = true
-				}
-			}
+	dashCols, err := columnNames(db, "metrix_dashboards")
+	if err != nil {
+		return err
+	}
+	if !dashCols["group_id"] {
+		if _, err := db.Exec("ALTER TABLE metrix_dashboards ADD COLUMN group_id INTEGER REFERENCES metrix_dashboard_groups(id) ON DELETE SET NULL"); err != nil {
+			return fmt.Errorf("failed to add metrix_dashboards.group_id: %w", err)
 		}
 	}
-	if !hasGroupID {
-		_, _ = db.Exec("ALTER TABLE metrix_dashboards ADD COLUMN group_id INTEGER REFERENCES metrix_dashboard_groups(id) ON DELETE SET NULL")
-	}
-	if !hasDashboardWeight {
-		_, _ = db.Exec("ALTER TABLE metrix_dashboards ADD COLUMN weight INTEGER DEFAULT 0")
+	if !dashCols["weight"] {
+		if _, err := db.Exec("ALTER TABLE metrix_dashboards ADD COLUMN weight INTEGER DEFAULT 0"); err != nil {
+			return fmt.Errorf("failed to add metrix_dashboards.weight: %w", err)
+		}
 	}
 
 	// PRAGMA user_version migration (12-column grid to 24-column grid coordinates)
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return nil, fmt.Errorf("failed to get database version: %w", err)
+		return fmt.Errorf("failed to get database version: %w", err)
 	}
 
 	if version < 1 {
 		tx, err := db.Begin()
 		if err != nil {
-			return nil, fmt.Errorf("failed to start database migration transaction: %w", err)
+			return fmt.Errorf("failed to start database migration transaction: %w", err)
 		}
 		defer tx.Rollback()
 
 		if _, err := tx.Exec("UPDATE metrix_nodes SET x = (x - 1) * 2 + 1 WHERE x >= 1"); err != nil {
-			return nil, fmt.Errorf("failed to migrate node x coordinates: %w", err)
+			return fmt.Errorf("failed to migrate node x coordinates: %w", err)
 		}
 		if _, err := tx.Exec("UPDATE metrix_nodes SET y = (y - 1) * 2 + 1 WHERE y >= 1"); err != nil {
-			return nil, fmt.Errorf("failed to migrate node y coordinates: %w", err)
+			return fmt.Errorf("failed to migrate node y coordinates: %w", err)
 		}
 		if _, err := tx.Exec("UPDATE metrix_nodes SET w = w * 2"); err != nil {
-			return nil, fmt.Errorf("failed to migrate node width: %w", err)
+			return fmt.Errorf("failed to migrate node width: %w", err)
 		}
 		if _, err := tx.Exec("UPDATE metrix_nodes SET h = h * 2"); err != nil {
-			return nil, fmt.Errorf("failed to migrate node height: %w", err)
+			return fmt.Errorf("failed to migrate node height: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
-			return nil, fmt.Errorf("failed to commit migration transaction: %w", err)
+			return fmt.Errorf("failed to commit migration transaction: %w", err)
 		}
 
 		if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
-			return nil, fmt.Errorf("failed to update user_version: %w", err)
+			return fmt.Errorf("failed to update user_version: %w", err)
 		}
 	}
 
-	return &Store{Conn: db}, nil
+	return nil
+}
+
+// columnNames returns the set of column names in table.
+func columnNames(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect %s: %w", table, err)
+	}
+	defer rows.Close()
+
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, dtype string
+		var notnull, pk int
+		var dfltVal interface{}
+		if err := rows.Scan(&cid, &name, &dtype, &notnull, &dfltVal, &pk); err != nil {
+			return nil, fmt.Errorf("failed to inspect %s: %w", table, err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to inspect %s: %w", table, err)
+	}
+	return cols, nil
+}
+
+// migrateNodeQueries moves legacy per-node queries into metrix_node_queries and links their rules.
+func migrateNodeQueries(db *sql.DB) error {
+	// 1. Add query_id to metrix_rules
+	ruleCols, err := columnNames(db, "metrix_rules")
+	if err != nil {
+		return err
+	}
+	if !ruleCols["query_id"] {
+		if _, err := db.Exec("ALTER TABLE metrix_rules ADD COLUMN query_id INTEGER"); err != nil {
+			return fmt.Errorf("failed to add metrix_rules.query_id: %w", err)
+		}
+	}
+
+	nodeCols, err := columnNames(db, "metrix_nodes")
+	if err != nil {
+		return err
+	}
+	if !nodeCols["query"] {
+		return nil
+	}
+
+	// 2. Migrate existing queries to metrix_node_queries and update rules
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	type legacyQuery struct {
+		nodeID                          int
+		query, labelKey, valueKey, unit sql.NullString
+	}
+	var legacy []legacyQuery
+
+	// Buffer rows before writing; the store has a single connection.
+	rows, err := tx.Query("SELECT id, query, label_key, value_key, unit FROM metrix_nodes")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var lq legacyQuery
+		if err := rows.Scan(&lq.nodeID, &lq.query, &lq.labelKey, &lq.valueKey, &lq.unit); err != nil {
+			rows.Close()
+			return err
+		}
+		legacy = append(legacy, lq)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, lq := range legacy {
+		res, err := tx.Exec("INSERT INTO metrix_node_queries (node_id, query, label_key, value_key, unit, weight) VALUES (?, ?, ?, ?, ?, 0)",
+			lq.nodeID, lq.query.String, lq.labelKey.String, lq.valueKey.String, lq.unit.String)
+		if err != nil {
+			return err
+		}
+		queryID, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE metrix_rules SET query_id = ? WHERE node_id = ?", queryID, lq.nodeID); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// rebuildNodesTable recreates metrix_nodes without the legacy query/value_key columns.
+func rebuildNodesTable(db *sql.DB) error {
+	// Disable foreign keys temporarily during table copy/drop
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("failed to disable foreign keys: %w", err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS metrix_nodes_new (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		dashboard_id INTEGER NOT NULL,
+		datasource_id INTEGER,
+		slug TEXT UNIQUE NOT NULL,
+		type TEXT NOT NULL,
+		title TEXT NOT NULL,
+		label_position TEXT DEFAULT 'above',
+		color_mode TEXT DEFAULT 'text',
+		scale_content INTEGER DEFAULT 0,
+		hide_value INTEGER DEFAULT 0,
+		hide_threshold_cols INTEGER DEFAULT 0,
+		compact INTEGER DEFAULT 0,
+		refresh_interval INTEGER DEFAULT 0,
+		x INTEGER DEFAULT 0,
+		y INTEGER DEFAULT 0,
+		w INTEGER DEFAULT 48,
+		h INTEGER DEFAULT 24,
+		weight INTEGER DEFAULT 0,
+		FOREIGN KEY (dashboard_id) REFERENCES metrix_dashboards(id) ON DELETE CASCADE,
+		FOREIGN KEY (datasource_id) REFERENCES metrix_datasources(id) ON DELETE SET NULL
+	)`); err != nil {
+		return fmt.Errorf("failed to create metrix_nodes_new: %w", err)
+	}
+
+	if _, err := tx.Exec(`INSERT INTO metrix_nodes_new (id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight)
+		SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight FROM metrix_nodes`); err != nil {
+		return fmt.Errorf("failed to copy data to metrix_nodes_new: %w", err)
+	}
+
+	if _, err := tx.Exec("DROP TABLE metrix_nodes"); err != nil {
+		return fmt.Errorf("failed to drop old metrix_nodes: %w", err)
+	}
+
+	if _, err := tx.Exec("ALTER TABLE metrix_nodes_new RENAME TO metrix_nodes"); err != nil {
+		return fmt.Errorf("failed to rename metrix_nodes_new: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		return fmt.Errorf("failed to re-enable foreign keys: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -334,7 +356,7 @@ func (s *Store) GetAllDashboards() ([]model.Dashboard, error) {
 		}
 		dashes = append(dashes, d)
 	}
-	return dashes, nil
+	return dashes, rows.Err()
 }
 
 func (s *Store) GetDashboardBySlug(slug string) (model.Dashboard, error) {
@@ -387,7 +409,7 @@ func (s *Store) UpdateDashboard(d model.Dashboard) error {
 // --- Datasource Methods ---
 
 func (s *Store) GetAllDatasources() ([]model.Datasource, error) {
-	rows, err := s.Conn.Query("SELECT id, name, type, dsn, IFNULL(last_payload, '') FROM metrix_datasources")
+	rows, err := s.Conn.Query("SELECT id, name, type, dsn FROM metrix_datasources")
 	if err != nil {
 		return nil, err
 	}
@@ -396,26 +418,35 @@ func (s *Store) GetAllDatasources() ([]model.Datasource, error) {
 	var list []model.Datasource
 	for rows.Next() {
 		var ds model.Datasource
-		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN, &ds.LastPayload); err != nil {
+		if err := rows.Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN); err != nil {
 			return nil, err
 		}
 		list = append(list, ds)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
+// GetDatasourceByID loads a datasource, excluding its webhook payload.
 func (s *Store) GetDatasourceByID(id int) (model.Datasource, error) {
 	var ds model.Datasource
-	err := s.Conn.QueryRow("SELECT id, name, type, dsn, IFNULL(last_payload, '') FROM metrix_datasources WHERE id = ?", id).
-		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN, &ds.LastPayload)
+	err := s.Conn.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE id = ?", id).
+		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN)
 	return ds, err
 }
 
+// GetDatasourceByName loads a datasource, excluding its webhook payload.
 func (s *Store) GetDatasourceByName(name string) (model.Datasource, error) {
 	var ds model.Datasource
-	err := s.Conn.QueryRow("SELECT id, name, type, dsn, IFNULL(last_payload, '') FROM metrix_datasources WHERE name = ?", name).
-		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN, &ds.LastPayload)
+	err := s.Conn.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE name = ?", name).
+		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN)
 	return ds, err
+}
+
+// GetWebhookPayload returns the last payload stored for a webhook datasource.
+func (s *Store) GetWebhookPayload(id int) (string, error) {
+	var payload string
+	err := s.Conn.QueryRow("SELECT IFNULL(last_payload, '') FROM metrix_datasources WHERE id = ?", id).Scan(&payload)
+	return payload, err
 }
 
 func (s *Store) CreateDatasource(ds model.Datasource) error {
@@ -447,13 +478,18 @@ func (s *Store) GetNodeByID(id int) (model.Node, error) {
 		FROM metrix_nodes WHERE id = ?`, id).
 		Scan(&n.ID, &n.DashboardID, &dsID, &n.Slug, &n.Type, &n.Title, &n.LabelPosition, &n.ColorMode, &n.ScaleContent, &n.HideValue, &n.HideThresholdCols, &n.Compact, &n.RefreshInterval, &n.X, &n.Y, &n.W, &n.H, &n.Weight)
 
-	if err == nil {
-		if dsID.Valid {
-			n.DatasourceID = int(dsID.Int64)
-		}
-		n.Queries, _ = s.GetQueriesByNode(n.ID)
+	if err != nil {
+		return n, err
 	}
-	return n, err
+	if dsID.Valid {
+		n.DatasourceID = int(dsID.Int64)
+	}
+	queries, err := s.loadQueries("q.node_id = ?", n.ID)
+	if err != nil {
+		return n, err
+	}
+	n.Queries = queries[n.ID]
+	return n, nil
 }
 
 func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
@@ -477,14 +513,17 @@ func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
 		}
 		nodes = append(nodes, n)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	rows.Close()
 
+	queries, err := s.loadQueries("q.node_id IN (SELECT id FROM metrix_nodes WHERE dashboard_id = ?)", dashboardID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range nodes {
-		queries, err := s.GetQueriesByNode(nodes[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		nodes[i].Queries = queries
+		nodes[i].Queries = queries[nodes[i].ID]
 	}
 
 	return nodes, nil
@@ -586,9 +625,11 @@ func (s *Store) DeleteNode(id int) error {
 
 // --- Query Methods ---
 
-func (s *Store) GetQueriesByNode(nodeID int) ([]model.NodeQuery, error) {
-	rows, err := s.Conn.Query(`SELECT id, node_id, query, label_key, custom_label, value_key, unit, weight 
-		FROM metrix_node_queries WHERE node_id = ? ORDER BY weight ASC, id ASC`, nodeID)
+// loadQueries returns queries with their rules, keyed by node id.
+// nodeFilter is a condition on metrix_node_queries aliased as q.
+func (s *Store) loadQueries(nodeFilter string, arg interface{}) (map[int][]model.NodeQuery, error) {
+	rows, err := s.Conn.Query(`SELECT q.id, q.node_id, q.query, q.label_key, q.custom_label, q.value_key, q.unit, q.weight
+		FROM metrix_node_queries q WHERE `+nodeFilter+` ORDER BY q.weight ASC, q.id ASC`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -606,29 +647,37 @@ func (s *Store) GetQueriesByNode(nodeID int) ([]model.NodeQuery, error) {
 		}
 		queries = append(queries, q)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	rows.Close()
 
-	for i := range queries {
-		var rerr error
-		queries[i].Rules, rerr = s.GetRulesByQuery(queries[i].ID)
-		if rerr != nil {
-			return nil, rerr
-		}
+	rules, err := s.loadRules(nodeFilter, arg)
+	if err != nil {
+		return nil, err
 	}
 
-	return queries, nil
+	byNode := make(map[int][]model.NodeQuery)
+	for _, q := range queries {
+		q.Rules = rules[q.ID]
+		byNode[q.NodeID] = append(byNode[q.NodeID], q)
+	}
+	return byNode, nil
 }
 
 // --- Rule Methods ---
 
-func (s *Store) GetRulesByQuery(queryID int) ([]model.Rule, error) {
-	rows, err := s.Conn.Query("SELECT id, query_id, property, operator, value, state FROM metrix_rules WHERE query_id = ?", queryID)
+// loadRules returns rules for the queries matched by nodeFilter, keyed by query id.
+func (s *Store) loadRules(nodeFilter string, arg interface{}) (map[int][]model.Rule, error) {
+	rows, err := s.Conn.Query(`SELECT r.id, r.query_id, r.property, r.operator, r.value, r.state
+		FROM metrix_rules r JOIN metrix_node_queries q ON q.id = r.query_id
+		WHERE `+nodeFilter+` ORDER BY r.id ASC`, arg)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var rules []model.Rule
+	rules := make(map[int][]model.Rule)
 	for rows.Next() {
 		var r model.Rule
 		var prop sql.NullString
@@ -638,9 +687,9 @@ func (s *Store) GetRulesByQuery(queryID int) ([]model.Rule, error) {
 		if prop.Valid {
 			r.Property = prop.String
 		}
-		rules = append(rules, r)
+		rules[r.QueryID] = append(rules[r.QueryID], r)
 	}
-	return rules, nil
+	return rules, rows.Err()
 }
 
 // --- Dashboard Group Methods ---
@@ -660,7 +709,7 @@ func (s *Store) GetAllDashboardGroups() ([]model.DashboardGroup, error) {
 		}
 		groups = append(groups, g)
 	}
-	return groups, nil
+	return groups, rows.Err()
 }
 
 func (s *Store) CreateDashboardGroup(name string) error {
@@ -676,6 +725,39 @@ func (s *Store) DeleteDashboardGroup(id int) error {
 func (s *Store) UpdateDashboardGroup(id int, name string, weight int) error {
 	_, err := s.Conn.Exec("UPDATE metrix_dashboard_groups SET name = ?, weight = ? WHERE id = ?", name, weight, id)
 	return err
+}
+
+// SwapDashboardWeights exchanges the sort weights of two dashboards atomically.
+func (s *Store) SwapDashboardWeights(a, b int) error {
+	return s.swapWeights("metrix_dashboards", a, b)
+}
+
+// SwapDashboardGroupWeights exchanges the sort weights of two dashboard groups atomically.
+func (s *Store) SwapDashboardGroupWeights(a, b int) error {
+	return s.swapWeights("metrix_dashboard_groups", a, b)
+}
+
+func (s *Store) swapWeights(table string, a, b int) error {
+	tx, err := s.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var wa, wb int
+	if err := tx.QueryRow("SELECT weight FROM "+table+" WHERE id = ?", a).Scan(&wa); err != nil {
+		return err
+	}
+	if err := tx.QueryRow("SELECT weight FROM "+table+" WHERE id = ?", b).Scan(&wb); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE "+table+" SET weight = ? WHERE id = ?", wb, a); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE "+table+" SET weight = ? WHERE id = ?", wa, b); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateDashboardGroupAssociation(dashID int, groupID *int, weight int) error {
@@ -726,7 +808,7 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 	defer rows.Close()
 
 	type nodeInfo struct {
-		oldID  int
+		oldID     int
 		newNodeID int64
 	}
 	var nodes []nodeInfo
@@ -757,6 +839,9 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 		newNodeID, _ := nodeRes.LastInsertId()
 		nodes = append(nodes, nodeInfo{oldID: oldID, newNodeID: newNodeID})
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	rows.Close() // Close early before inserting sub-queries
 
 	// For each cloned node, clone its queries and rules
@@ -765,7 +850,7 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 		if err != nil {
 			return err
 		}
-		
+
 		type queryInfo struct {
 			oldID int
 			newID int64
@@ -789,6 +874,10 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 			newQID, _ := qRes.LastInsertId()
 			queries = append(queries, queryInfo{oldID: oldQID, newID: newQID})
 		}
+		if err := qrows.Err(); err != nil {
+			qrows.Close()
+			return err
+		}
 		qrows.Close()
 
 		// Clone rules for each query
@@ -809,6 +898,10 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 					return err
 				}
 			}
+			if err := rrows.Err(); err != nil {
+				rrows.Close()
+				return err
+			}
 			rrows.Close()
 		}
 	}
@@ -822,19 +915,10 @@ func (s *Store) GetDashboardExportData(dashboardID int) (string, error) {
 		return "", err
 	}
 
-	// Fetch all nodes
+	// Fetch all nodes, with their queries and rules
 	nodes, err := s.GetNodesByDashboard(dashboardID)
 	if err != nil {
 		return "", err
-	}
-
-	// For each node, load queries and rules
-	for i, n := range nodes {
-		queries, err := s.GetQueriesByNode(n.ID)
-		if err != nil {
-			return "", err
-		}
-		nodes[i].Queries = queries
 	}
 
 	export := map[string]interface{}{
@@ -850,43 +934,76 @@ func (s *Store) GetDashboardExportData(dashboardID int) (string, error) {
 	return string(b), nil
 }
 
+// legacyExportKeys maps capitalized keys from older exports to current names.
+var legacyExportKeys = map[string]string{
+	"Name":              "name",
+	"RefreshInterval":   "refresh_interval",
+	"Nodes":             "nodes",
+	"ID":                "id",
+	"DashboardID":       "dashboard_id",
+	"DatasourceID":      "datasource_id",
+	"Slug":              "slug",
+	"Type":              "type",
+	"Title":             "title",
+	"LabelPosition":     "label_position",
+	"ColorMode":         "color_mode",
+	"ScaleContent":      "scale_content",
+	"HideValue":         "hide_value",
+	"HideThresholdCols": "hide_threshold_cols",
+	"Compact":           "compact",
+	"X":                 "x",
+	"Y":                 "y",
+	"W":                 "w",
+	"H":                 "h",
+	"Weight":            "weight",
+	"Queries":           "queries",
+	"Query":             "query",
+	"LabelKey":          "label_key",
+	"CustomLabel":       "custom_label",
+	"ValueKey":          "value_key",
+	"Unit":              "unit",
+	"Rules":             "rules",
+	"QueryID":           "query_id",
+	"Property":          "property",
+	"Operator":          "operator",
+	"State":             "state",
+}
+
+// normalizeLegacyKeys renames legacy object keys in a decoded JSON value. Values are untouched.
+func normalizeLegacyKeys(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(t))
+		for k, val := range t {
+			if nk, ok := legacyExportKeys[k]; ok {
+				if _, exists := t[nk]; exists {
+					continue // current key wins
+				}
+				k = nk
+			}
+			out[k] = normalizeLegacyKeys(val)
+		}
+		return out
+	case []interface{}:
+		for i := range t {
+			t[i] = normalizeLegacyKeys(t[i])
+		}
+		return t
+	}
+	return v
+}
+
 func (s *Store) ImportDashboardData(jsonData string) error {
 	// Normalize legacy capitalized JSON keys for backward compatibility
-	replacements := map[string]string{
-		"Name":              "name",
-		"RefreshInterval":   "refresh_interval",
-		"Nodes":             "nodes",
-		"ID":                "id",
-		"DashboardID":       "dashboard_id",
-		"DatasourceID":      "datasource_id",
-		"Slug":              "slug",
-		"Type":              "type",
-		"Title":             "title",
-		"LabelPosition":     "label_position",
-		"ColorMode":         "color_mode",
-		"ScaleContent":      "scale_content",
-		"HideValue":         "hide_value",
-		"HideThresholdCols": "hide_threshold_cols",
-		"Compact":           "compact",
-		"X":                 "x",
-		"Y":                 "y",
-		"W":                 "w",
-		"H":                 "h",
-		"Weight":            "weight",
-		"Queries":           "queries",
-		"Query":             "query",
-		"LabelKey":          "label_key",
-		"CustomLabel":       "custom_label",
-		"ValueKey":          "value_key",
-		"Unit":              "unit",
-		"Rules":             "rules",
-		"QueryID":           "query_id",
-		"Property":          "property",
-		"Operator":          "operator",
-		"State":             "state",
+	var raw interface{}
+	dec := json.NewDecoder(strings.NewReader(jsonData))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
+		return fmt.Errorf("invalid json: %w", err)
 	}
-	for oldKey, newKey := range replacements {
-		jsonData = strings.ReplaceAll(jsonData, `"`+oldKey+`":`, `"`+newKey+`":`)
+	normalized, err := json.Marshal(normalizeLegacyKeys(raw))
+	if err != nil {
+		return fmt.Errorf("invalid json: %w", err)
 	}
 
 	type legacyNode struct {
@@ -903,7 +1020,7 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 		RefreshInterval int          `json:"refresh_interval"`
 		Nodes           []legacyNode `json:"nodes"`
 	}
-	if err := json.Unmarshal([]byte(jsonData), &exp); err != nil {
+	if err := json.Unmarshal(normalized, &exp); err != nil {
 		return fmt.Errorf("invalid json: %w", err)
 	}
 
@@ -914,7 +1031,7 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 	defer tx.Rollback()
 
 	// Generate a unique slug for the imported dashboard
-	baseSlug := slugify(exp.Name)
+	baseSlug := util.Slugify(exp.Name)
 	if baseSlug == "" {
 		baseSlug = "imported"
 	}
@@ -922,7 +1039,9 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 	count := 1
 	for {
 		var exists int
-		_ = tx.QueryRow("SELECT COUNT(*) FROM metrix_dashboards WHERE slug = ?", slug).Scan(&exists)
+		if err := tx.QueryRow("SELECT COUNT(*) FROM metrix_dashboards WHERE slug = ?", slug).Scan(&exists); err != nil {
+			return err
+		}
 		if exists == 0 {
 			break
 		}
@@ -963,7 +1082,9 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 		ncount := 1
 		for {
 			var nexists int
-			_ = tx.QueryRow("SELECT COUNT(*) FROM metrix_nodes WHERE slug = ?", clonedNodeSlug).Scan(&nexists)
+			if err := tx.QueryRow("SELECT COUNT(*) FROM metrix_nodes WHERE slug = ?", clonedNodeSlug).Scan(&nexists); err != nil {
+				return err
+			}
 			if nexists == 0 {
 				break
 			}
@@ -999,17 +1120,4 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 	}
 
 	return tx.Commit()
-}
-
-func slugify(s string) string {
-	s = strings.ToLower(s)
-	var res []rune
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			res = append(res, r)
-		} else if r == ' ' || r == '-' || r == '_' {
-			res = append(res, '-')
-		}
-	}
-	return strings.Trim(string(res), "-")
 }

@@ -1,7 +1,7 @@
 # Build stage
 FROM golang:alpine AS builder
 WORKDIR /app
-RUN apk add --no-cache curl make gcompat libgcc libstdc++
+RUN apk add --no-cache make
 COPY . .
 RUN CGO_ENABLED=0 make build
 

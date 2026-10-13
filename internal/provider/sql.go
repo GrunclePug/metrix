@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -21,25 +23,29 @@ func (p *SQLProvider) Close() error {
 }
 
 // NewSQLProvider initializes a new connection to a MariaDB/MySQL instance.
-func NewSQLProvider(dsn string) (*SQLProvider, error) {
+func NewSQLProvider(ctx context.Context, dsn string) (*SQLProvider, error) {
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
 		return nil, err
 	}
 
-	// Basic pooling for the external provider
+	// Basic pooling; recycle connections before MySQL's wait_timeout closes them.
 	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxLifetime(3 * time.Minute)
+	db.SetConnMaxIdleTime(time.Minute)
 
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("could not connect to data provider: %v", err)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("could not connect to data provider: %w", err)
 	}
 
 	return &SQLProvider{db: db}, nil
 }
 
 // Fetch executes the query and dynamically maps columns into a slice of Results.
-func (p *SQLProvider) Fetch(query string) ([]Result, error) {
-	rows, err := p.db.Query(query)
+func (p *SQLProvider) Fetch(ctx context.Context, query string) ([]Result, error) {
+	rows, err := p.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -50,22 +56,21 @@ func (p *SQLProvider) Fetch(query string) ([]Result, error) {
 		return nil, err
 	}
 
+	// Scan buffers are reused across rows; values are copied out per row.
+	columns := make([]interface{}, len(cols))
+	columnPointers := make([]interface{}, len(cols))
+	for i := range columns {
+		columnPointers[i] = &columns[i]
+	}
+
 	var results []Result
 
 	for rows.Next() {
-		// Create a slice of interface{} to hold the row data
-		columns := make([]interface{}, len(cols))
-		columnPointers := make([]interface{}, len(cols))
-		for i := range columns {
-			columnPointers[i] = &columns[i]
-		}
-
 		if err := rows.Scan(columnPointers...); err != nil {
 			return nil, err
 		}
 
-		// --- UPDATED: Map to an ordered Result slice ---
-		var row Result
+		row := make(Result, len(cols))
 		for i, colName := range cols {
 			val := columns[i]
 
@@ -74,13 +79,16 @@ func (p *SQLProvider) Fetch(query string) ([]Result, error) {
 				val = string(b)
 			}
 
-			row = append(row, Entry{
+			row[i] = Entry{
 				Key:   colName,
 				Value: val,
-			})
+			}
 		}
 
 		results = append(results, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return results, nil

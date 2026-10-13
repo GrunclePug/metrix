@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"flag"
-	"log"
+	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/grunclepug/metrix/internal/db"
 	"github.com/grunclepug/metrix/internal/http"
@@ -16,9 +19,26 @@ import (
 var Version = "dev"
 
 func main() {
+	os.Exit(run())
+}
+
+// run starts the service and returns the exit code, letting deferred cleanup run before os.Exit.
+func run() int {
 	// 1. Load optional .env file
-	if err := godotenv.Load(); err != nil {
-		log.Println("No .env file found, relying on flags and environment variables")
+	envErr := godotenv.Load()
+
+	// METRIX_LOG_LEVEL: debug, info, warn or error.
+	level := new(slog.LevelVar)
+	if v := os.Getenv("METRIX_LOG_LEVEL"); v != "" {
+		if err := level.UnmarshalText([]byte(v)); err != nil {
+			slog.Error("invalid METRIX_LOG_LEVEL", "value", v, "err", err)
+			return 1
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+
+	if envErr != nil {
+		slog.Info("no .env file found, relying on flags and environment variables")
 	}
 
 	// 2. Define CLI flags with environment fallbacks
@@ -38,7 +58,8 @@ func main() {
 		dataDir = "."
 	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		log.Fatalf("Failed to create data directory %s: %v", dataDir, err)
+		slog.Error("failed to create data directory", "dir", dataDir, "err", err)
+		return 1
 	}
 
 	defaultDBPath := os.Getenv("DB_PATH")
@@ -56,7 +77,8 @@ func main() {
 	// 3. Initialize Internal Storage (SQLite)
 	store, err := db.New(*dbPath)
 	if err != nil {
-		log.Fatalf("Failed to initialize SQLite: %v", err)
+		slog.Error("failed to initialize SQLite", "path", *dbPath, "err", err)
+		return 1
 	}
 	defer store.Close()
 
@@ -68,23 +90,32 @@ func main() {
 	if *dsn != "" {
 		_, err := store.GetDatasourceByName("default")
 		if err != nil {
-			log.Println("Auto-migrating legacy DSN into SQLite datasource 'default'...")
+			slog.Info("auto-migrating legacy DSN into SQLite datasource 'default'")
 			err = store.CreateDatasource(model.Datasource{
 				Name: "default",
 				Type: "mysql",
 				DSN:  *dsn,
 			})
 			if err != nil {
-				log.Printf("Failed to auto-migrate legacy DSN: %v", err)
+				slog.Error("failed to auto-migrate legacy DSN", "err", err)
 			}
 		}
 	}
 
 	// 5. Setup and Start Server
-	server := http.NewServer(store, reg, *writeMode)
-
-	log.Printf("Metrix starting on %s", *addr)
-	if err := server.Start(*addr); err != nil {
-		log.Fatalf("Server failed: %v", err)
+	server, err := http.NewServer(store, reg, *writeMode)
+	if err != nil {
+		slog.Error("failed to initialize server", "err", err)
+		return 1
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	slog.Info("metrix starting", "addr", *addr, "version", Version, "write_mode", *writeMode)
+	if err := server.Run(ctx, *addr); err != nil {
+		slog.Error("server failed", "err", err)
+		return 1
+	}
+	return 0
 }

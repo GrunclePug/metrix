@@ -1,8 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/grunclepug/metrix/internal/model"
 )
@@ -81,11 +84,11 @@ func TestDashboardGroupingAndCloning(t *testing.T) {
 
 	// 4. Test Node creation inside dashboard
 	n := model.Node{
-		DashboardID:   dashes[0].ID,
-		Slug:          "cpu-status",
-		Type:          "status",
-		Title:         "CPU utilization",
-		ScaleContent:  true,
+		DashboardID:  dashes[0].ID,
+		Slug:         "cpu-status",
+		Type:         "status",
+		Title:        "CPU utilization",
+		ScaleContent: true,
 		Queries: []model.NodeQuery{
 			{
 				Query:    "SELECT cpu FROM system",
@@ -104,7 +107,6 @@ func TestDashboardGroupingAndCloning(t *testing.T) {
 	if err := store.CreateNode(n); err != nil {
 		t.Fatalf("failed to create node: %v", err)
 	}
-
 
 	// 5. Test Export
 	expData, err := store.GetDashboardExportData(dashes[0].ID)
@@ -164,5 +166,127 @@ func TestDashboardGroupingAndCloning(t *testing.T) {
 	}
 	if allDashes[3].Name != "Core API Clone" || allDashes[3].Slug != "core-api-clone" {
 		t.Errorf("cloned dashboard has unexpected name/slug: name=%s slug=%s", allDashes[3].Name, allDashes[3].Slug)
+	}
+}
+
+func TestPragmasApplied(t *testing.T) {
+	store, err := New(filepath.Join(t.TempDir(), "metrix.db"))
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer store.Close()
+
+	var fk int
+	var journal string
+	if err := store.Conn.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Conn.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	if fk != 1 || journal != "wal" {
+		t.Errorf("expected foreign_keys=1 journal_mode=wal, got foreign_keys=%d journal_mode=%s", fk, journal)
+	}
+}
+
+// Migrating a pre-v4 database with legacy per-node queries must complete without deadlocking.
+func TestLegacyQueryMigration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE metrix_dashboards (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, refresh_interval INTEGER DEFAULT 30)`,
+		`CREATE TABLE metrix_nodes (id INTEGER PRIMARY KEY AUTOINCREMENT, dashboard_id INTEGER NOT NULL, slug TEXT UNIQUE NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, query TEXT, label_key TEXT, value_key TEXT, unit TEXT, color_mode TEXT DEFAULT 'text', scale_content INTEGER DEFAULT 0, hide_value INTEGER DEFAULT 0, refresh_interval INTEGER DEFAULT 0, x INTEGER DEFAULT 0, y INTEGER DEFAULT 0, w INTEGER DEFAULT 4, h INTEGER DEFAULT 2, weight INTEGER DEFAULT 0)`,
+		`CREATE TABLE metrix_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER, property TEXT, operator TEXT NOT NULL, value TEXT NOT NULL, state TEXT NOT NULL)`,
+		`INSERT INTO metrix_dashboards (slug, name) VALUES ('legacy', 'Legacy')`,
+		`INSERT INTO metrix_nodes (dashboard_id, slug, type, title, query, value_key) VALUES (1, 'a', 'status', 'A', 'SELECT 1', 'v'), (1, 'b', 'status', 'B', 'SELECT 2', 'v')`,
+		`INSERT INTO metrix_rules (node_id, operator, value, state) VALUES (1, '>', '5', 'danger')`,
+		`PRAGMA user_version = 3`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed %q: %v", stmt, err)
+		}
+	}
+	raw.Close()
+
+	type result struct {
+		store *Store
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		s, err := New(dbPath)
+		done <- result{s, err}
+	}()
+
+	var store *Store
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("migration failed: %v", res.err)
+		}
+		store = res.store
+	case <-time.After(5 * time.Second):
+		t.Fatal("New() did not return; legacy migration deadlocked")
+	}
+	defer store.Close()
+
+	nodes, err := store.GetNodesByDashboard(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(nodes))
+	}
+	for _, n := range nodes {
+		if len(n.Queries) != 1 {
+			t.Fatalf("node %s: expected 1 migrated query, got %d", n.Slug, len(n.Queries))
+		}
+		wantRules := 0
+		if n.Slug == "a" {
+			wantRules = 1
+		}
+		if got := len(n.Queries[0].Rules); got != wantRules {
+			t.Errorf("node %s: expected %d rules, got %d", n.Slug, wantRules, got)
+		}
+	}
+}
+
+func TestImportLegacyKeysLeavesValuesAlone(t *testing.T) {
+	store, err := New(":memory:")
+	if err != nil {
+		t.Fatalf("failed to create memory store: %v", err)
+	}
+	defer store.Close()
+
+	// The query text contains a legacy key and must survive normalization.
+	const query = `SELECT '{"Name": 1}' AS doc`
+	legacy, _ := json.Marshal(map[string]interface{}{
+		"Name":            "Legacy Board",
+		"RefreshInterval": 15,
+		"Nodes": []map[string]interface{}{{
+			"Slug": "n", "Type": "status", "Title": "N",
+			"Queries": []map[string]interface{}{{"Query": query, "ValueKey": "doc"}},
+		}},
+	})
+	if err := store.ImportDashboardData(string(legacy)); err != nil {
+		t.Fatalf("import failed: %v", err)
+	}
+
+	dash, err := store.GetDashboardBySlug("legacy-board")
+	if err != nil {
+		t.Fatalf("imported dashboard not found: %v", err)
+	}
+	if dash.RefreshInterval != 15 {
+		t.Errorf("expected refresh interval 15, got %d", dash.RefreshInterval)
+	}
+	nodes, err := store.GetNodesByDashboard(dash.ID)
+	if err != nil || len(nodes) != 1 || len(nodes[0].Queries) != 1 {
+		t.Fatalf("unexpected imported nodes: %v %v", nodes, err)
+	}
+	if got := nodes[0].Queries[0].Query; got != query {
+		t.Errorf("query text was altered on import: got %q, want %q", got, query)
 	}
 }

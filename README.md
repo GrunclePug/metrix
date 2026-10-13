@@ -1,127 +1,104 @@
 # metrix
 
-metrix - A minimalist, Unix-inspired telemetry engine and status dashboard.
+A minimalist telemetry engine and status dashboard.
 
 ## Overview
 
-`metrix` is a lightweight, hypermedia-driven telemetry dashboard designed for developers to aggregate database queries, webhook payloads, and system statuses in a custom layout. Built with Go and HTMX, it compiles into a single binary with embedded web assets, making it exceptionally easy to host locally, via Docker Compose, or inside lightweight Kubernetes clusters (k3s).
-
----
+`metrix` aggregates database queries, API responses and webhook payloads into custom dashboard layouts. It is built with Go and HTMX and ships as a single binary with embedded web assets.
 
 ## Features
 
-* **Zero-CGO Pure Go**: Statically compiled using Go's standard library `http.ServeMux` and a CGO-free SQLite driver (`modernc.org/sqlite`) for absolute portability.
-* **Hypermedia-Driven UI**: Powered by HTMX to perform dynamic node data refreshes, form interactions, and inline status updates without JavaScript framework overhead.
-* **Self-Contained Executable**: Embeds all HTML templates and static scripts directly into the binary via `go:embed`, enabling a true single-file deployment.
-* **High-Precision 96-Column Grid**: Interactive drag-and-resize layout interface that stretches and aligns cells natively, saving coordinates and sizing directly to the database.
-* **No-Restart Workflow**: Features an in-browser management UI allowing creation/deletion of dashboards and nodes on the fly without touching the filesystem.
-* **Container-Ready**: Minimalist multi-stage `Dockerfile` compilation running on a Distroless static runtime image with host-bound database volume mounts.
+* **Pure Go**: no CGO; uses `modernc.org/sqlite` for configuration storage.
+* **Single binary**: templates and static assets are embedded via `go:embed`.
+* **HTMX UI**: tiles refresh on their own interval without a JavaScript framework.
+* **96-column grid**: drag-and-resize layout, saved to the database.
+* **Live editing**: manage dashboards, nodes and datasources in the browser without restarts.
+* **Container-ready**: multi-stage `Dockerfile` on a distroless runtime image.
 
----
+## Datasources
 
-## Advanced Capabilities
+| Type | DSN |
+|------|-----|
+| MySQL / MariaDB | `user:pass@tcp(host:3306)/database` |
+| InfluxDB v2 (Flux) | `http://host:8086?org=my-org&bucket=telemetry&token=...` |
+| JSON API | Base URL, e.g. `https://api.example.com`. Node queries are paths or full URLs. |
+| Webhook | Optional token. Leave empty to accept unauthenticated pushes. |
 
-### 1. Dashboard Groups & Reordering
-Organize your dashboards into custom-named groups. In admin mode, you can:
-* Create, rename, or delete dashboard groups.
-* Move dashboards between groups via drop-down menus.
-* Reorder groups up and down using simple arrow controls.
-* Reorder dashboards within each group.
+### Webhooks
 
-### 2. Portability (Import, Export & Cloning)
-* **Export**: Export a complete dashboard configuration (including all nested nodes, queries, and color rules) as a single JSON payload copied to your clipboard.
-* **Import**: Paste an exported JSON payload to recreate the dashboard instantly on any other `metrix` instance. Slugs are automatically checked and updated with incremental suffixes if there are conflicts.
-* **Cloning**: Create a deep copy of any dashboard under a new name with one click.
+Push JSON to a webhook datasource by name:
 
-### 3. Multiple Node Sub-Queries & Custom Labels
-Each dashboard node (status panel or table) supports **multiple database queries** in parallel:
-* Combine telemetry from different tables or conditions in a single card.
-* Reorder queries using handles to sort how they are evaluated.
-* Set a **Custom Label** override to label columns or status labels with custom static text instead of database column names.
+```bash
+curl -X POST -H 'X-Webhook-Token: <token>' -d '[{"status":"ok"}]' http://<host>:8080/api/webhook/<name>
+```
 
-### 4. Compact & Scale Content Combinations
-Dashboard cells support combinations of density (**Compact Mode**) and font scaling (**Scale Content**):
-* **Compact ON / Scale ON**: Ultra-dense (40px status rows / minimal table row padding) featuring scaled large text for quick glance readability.
-* **Compact ON / Scale OFF**: High-density layouts with standard small text sizes.
-* **Compact OFF / Scale ON**: Standard spacious layout displaying large, scaled text to fill vertical space.
-* **Compact OFF / Scale OFF**: Standard default sizing and padding.
+The token may also be passed as `?token=`. Payloads are limited to 1 MB.
 
-### 5. Flexible Status Panel Labels & Threshold Color Rules
-* **Label Position**: Set your query label to render **Above** (stacked) or to the **Left** of the comparison value.
-* **Alerting Thresholds**: Link color rules to queries to evaluate values conditionally (supports `==`, `!=`, `>`, `<`, `>=`, `<=`, `contains`, and `empty`). Evaluates states hierarchically (`danger` takes precedence over `warning`, which takes precedence over `success`) to apply vibrant alerts dynamically.
+## Dashboards
 
----
+* **Groups**: create, rename, delete and reorder groups; move dashboards between them.
+* **Import / export**: export a dashboard (nodes, queries and rules) as JSON and import it on any instance. Conflicting slugs get a numeric suffix.
+* **Cloning**: copy a dashboard under a new name.
+
+## Nodes
+
+* **Multiple queries**: each status or table node runs several queries concurrently, with optional custom labels.
+* **Compact / Scale Content**: independent toggles for density and font scaling.
+* **Label position**: above or left of the value.
+* **Threshold rules**: `==`, `!=`, `>`, `<`, `>=`, `<=`, `contains`, `empty`. `danger` takes precedence over `warning`, then `success`.
 
 ## Admin / Write Mode
 
-No complex user directories or logins required. Enabling management mode is stored directly in your browser:
-* Navigate to `http://<ip>:8080/admin` to enable write mode. Your choice is remembered for 1 year using a secure local cookie.
-* Click **"Exit Admin"** in the navbar or go to `http://<ip>:8080/admin/exit` to clear the cookie and return to read-only view.
-
----
+* Visit `/admin` to enable write mode. It is stored in a cookie for one year.
+* Visit `/admin/exit` or click **Exit Admin** to return to read-only.
+* Start with `-write` (or `METRIX_WRITE=true`) to enable write mode for everyone.
 
 ## Usage
 
-You can run the application directly from the compiled binary or deploy it via container stacks.
-
-### Local Execution
+### Local
 
 ```bash
-# Copy and configure environment variables
 cp .env.example .env
-
-# Build the Go executable
 make build
-
-# Run the local dashboard server (defaults to port 8080)
 ./bin/metrix
 ```
 
 ### Docker Compose
 
 ```bash
-# Start the container stack in the background (binds to host port 10000)
-docker compose up -d
-
-# View logs
+docker compose up -d      # binds to host port 10000
 docker compose logs -f
-
-# Shut down the stack
 docker compose down
 ```
 
 ### Requirements
 
-* Go 1.24+
+* Go 1.26+
 * Make
-* Docker / Docker Compose (optional for container hosting)
+* Docker / Docker Compose (optional)
 
 ### Configuration
 
-Customize options inside your local `.env` file:
-```env
-# Isolated directory to store the SQLite database
-METRIX_DATA_DIR=data
+Set in `.env`, the environment, or via flags.
 
-# SQLite database file name (resolved relative to METRIX_DATA_DIR)
-DB_PATH=metrix.db
-
-# External port mapping (defaults to 10000 in Docker Compose)
-PORT=10000
-```
+| Variable | Flag | Default | Description |
+|----------|------|---------|-------------|
+| `ADDR` | `-addr` | `:8080` | Listen address. `PORT` is used if `ADDR` is unset. |
+| `METRIX_DATA_DIR` | | `.` | Directory for the SQLite database. |
+| `DB_PATH` | `-db` | `metrix.db` | Database file, relative to `METRIX_DATA_DIR`. |
+| `METRIX_WRITE` | `-write` | `false` | Enable write mode for all clients. |
+| `METRIX_LOG_LEVEL` | | `info` | `debug`, `info`, `warn` or `error`. `debug` logs every request. |
+| `METRIX_DSN` | `-dsn` | | Legacy MySQL DSN, imported once as datasource `default`. |
 
 ### Maintenance
 
-Clean build artifacts:
 ```bash
 make clean
 ```
 
----
-
 ## Contributing
 
-Contributions are welcome! If you'd like to contribute to this project, please fork the repository and submit a pull request.
+Fork the repository and open a pull request.
 
 ## Author
 
@@ -131,4 +108,4 @@ Chad Humphries |
 
 ## Other Projects
 
-Check out some of my other projects on GitHub: [Here](https://github.com/GrunclePug?tab=repositories)
+[More projects on GitHub](https://github.com/GrunclePug?tab=repositories)

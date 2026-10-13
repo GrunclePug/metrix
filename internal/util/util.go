@@ -80,3 +80,17 @@ func compareNumeric(valStr, operator, target string) bool {
 	}
 	return false
 }
+
+// Slugify lowercases s and reduces it to a URL-safe slug of [a-z0-9-].
+func Slugify(s string) string {
+	s = strings.ToLower(s)
+	res := make([]rune, 0, len(s))
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			res = append(res, r)
+		} else if r == ' ' || r == '-' || r == '_' {
+			res = append(res, '-')
+		}
+	}
+	return strings.Trim(string(res), "-")
+}

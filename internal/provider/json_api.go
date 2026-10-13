@@ -2,9 +2,9 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -23,7 +23,7 @@ func NewJSONAPIProvider(dsn string) (*JSONAPIProvider, error) {
 	}, nil
 }
 
-func (p *JSONAPIProvider) Fetch(query string) ([]Result, error) {
+func (p *JSONAPIProvider) Fetch(ctx context.Context, query string) ([]Result, error) {
 	fullURL := p.baseURL
 	if query != "" {
 		if strings.HasPrefix(query, "http://") || strings.HasPrefix(query, "https://") {
@@ -40,7 +40,7 @@ func (p *JSONAPIProvider) Fetch(query string) ([]Result, error) {
 		}
 	}
 
-	req, err := http.NewRequest("GET", fullURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -53,11 +53,10 @@ func (p *JSONAPIProvider) Fetch(query string) ([]Result, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("JSON API query failed: %s - %s", resp.Status, string(bodyBytes))
+		return nil, fmt.Errorf("JSON API query failed: %s - %s", resp.Status, readErrorBody(resp.Body))
 	}
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -66,50 +65,71 @@ func (p *JSONAPIProvider) Fetch(query string) ([]Result, error) {
 }
 
 func ParseJSONToResults(bodyBytes []byte) ([]Result, error) {
-	// Try parsing as array of objects first
-	var arr []map[string]interface{}
+	var v interface{}
 	dec := json.NewDecoder(bytes.NewReader(bodyBytes))
 	dec.UseNumber()
-	if err := dec.Decode(&arr); err == nil {
-		return convertMapsToResults(arr), nil
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("failed to parse JSON response as object or array")
 	}
 
-	// Try parsing as a single object
-	var obj map[string]interface{}
-	dec2 := json.NewDecoder(bytes.NewReader(bodyBytes))
-	dec2.UseNumber()
-	if err := dec2.Decode(&obj); err == nil {
+	switch t := v.(type) {
+	case nil:
+		return nil, nil
+	case []interface{}:
+		// Array of objects
+		if maps, ok := asObjects(t); ok {
+			return convertMapsToResults(maps), nil
+		}
+	case map[string]interface{}:
 		// Look for common keys that might contain lists of data
 		for _, key := range []string{"data", "results", "items", "metrics"} {
-			if val, ok := obj[key]; ok {
-				if subArrBytes, err := json.Marshal(val); err == nil {
-					var subArr []map[string]interface{}
-					decSub := json.NewDecoder(bytes.NewReader(subArrBytes))
-					decSub.UseNumber()
-					if err := decSub.Decode(&subArr); err == nil {
-						return convertMapsToResults(subArr), nil
-					}
+			val, ok := t[key]
+			if !ok {
+				continue
+			}
+			if val == nil {
+				return nil, nil
+			}
+			if arr, ok := val.([]interface{}); ok {
+				if maps, ok := asObjects(arr); ok {
+					return convertMapsToResults(maps), nil
 				}
 			}
 		}
 
 		// Fallback: return the object itself as a single-row result
-		return convertMapsToResults([]map[string]interface{}{obj}), nil
+		return convertMapsToResults([]map[string]interface{}{t}), nil
 	}
 
 	return nil, fmt.Errorf("failed to parse JSON response as object or array")
 }
 
+// asObjects reports whether every element of arr is a JSON object (or null) and returns them.
+func asObjects(arr []interface{}) ([]map[string]interface{}, bool) {
+	maps := make([]map[string]interface{}, len(arr))
+	for i, el := range arr {
+		if el == nil {
+			continue
+		}
+		m, ok := el.(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		maps[i] = m
+	}
+	return maps, true
+}
+
 func convertMapsToResults(maps []map[string]interface{}) []Result {
-	var results []Result
+	results := make([]Result, 0, len(maps))
 	for _, m := range maps {
-		var row Result
-		var keys []string
+		keys := make([]string, 0, len(m))
 		for k := range m {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 
+		row := make(Result, 0, len(keys))
 		for _, k := range keys {
 			val := m[k]
 			if val != nil {

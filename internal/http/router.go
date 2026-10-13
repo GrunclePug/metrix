@@ -1,7 +1,11 @@
 package http
 
 import (
+	"context"
+	"errors"
+	"html/template"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,10 +21,13 @@ type Server struct {
 	db        *db.Store
 	registry  *provider.Registry
 	writeMode bool
+
+	pages      map[string]*template.Template
+	components map[string]*template.Template
 }
 
 // NewServer initializes the server and registers application routes.
-func NewServer(store *db.Store, reg *provider.Registry, writeMode bool) *Server {
+func NewServer(store *db.Store, reg *provider.Registry, writeMode bool) (*Server, error) {
 	s := &Server{
 		mux:       http.NewServeMux(),
 		db:        store,
@@ -28,8 +35,11 @@ func NewServer(store *db.Store, reg *provider.Registry, writeMode bool) *Server 
 		writeMode: writeMode,
 	}
 
+	if err := s.loadTemplates(); err != nil {
+		return nil, err
+	}
 	s.routes()
-	return s
+	return s, nil
 }
 
 func (s *Server) isWriteMode(r *http.Request) bool {
@@ -97,8 +107,8 @@ func (s *Server) routes() {
 	})
 
 	// --- Dashboard Management ---
-	s.mux.HandleFunc("/", s.handleIndex())                                      // List all dashboards
-	s.mux.HandleFunc("/d/view/", s.handleDashboardView())                       // View specific dashboard
+	s.mux.HandleFunc("/", s.handleIndex())                                        // List all dashboards
+	s.mux.HandleFunc("/d/view/", s.handleDashboardView())                         // View specific dashboard
 	s.mux.HandleFunc("/d/create", s.requireWriteMode(s.handleDashboardCreate()))  // GET (form) / POST (action)
 	s.mux.HandleFunc("/d/edit/", s.requireWriteMode(s.handleDashboardEdit()))     // GET (form) / POST (update)
 	s.mux.HandleFunc("/d/delete/", s.requireWriteMode(s.handleDashboardDelete())) // POST/DELETE action
@@ -129,20 +139,54 @@ func (s *Server) routes() {
 
 	// --- Live Telemetry & Grid Actions ---
 	// HTMX hits these for real-time updates and drag-and-drop state
-	s.mux.HandleFunc("/api/node/data/", s.handleNodeData()) // Returns partial HTML for a tile
-	s.mux.HandleFunc("/api/node/move", s.requireWriteMode(s.handleNodeMove()))  // Updates X, Y, W, H in SQLite
-	s.mux.HandleFunc("/api/webhook/", s.handleIncomingWebhook()) // Incoming Webhook POST endpoint (always public for API push)
+	s.mux.HandleFunc("/api/node/data/", s.handleNodeData())                    // Returns partial HTML for a tile
+	s.mux.HandleFunc("/api/node/move", s.requireWriteMode(s.handleNodeMove())) // Updates X, Y, W, H in SQLite
+	s.mux.HandleFunc("/api/webhook/", s.handleIncomingWebhook())               // Incoming Webhook POST endpoint (always public for API push)
 }
 
-// Start launches the http.Server with sane timeouts.
-func (s *Server) Start(addr string) error {
+// shutdownTimeout is how long in-flight requests get to finish on shutdown.
+const shutdownTimeout = 10 * time.Second
+
+// Run serves HTTP on addr until ctx is cancelled, then shuts down gracefully.
+func (s *Server) Run(ctx context.Context, addr string) error {
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      s.mux,
+		Handler:      logRequests(s.mux),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 
-	return srv.ListenAndServe()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+
+	slog.Info("shutting down", "timeout", shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// logRequests logs each request at debug level.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !slog.Default().Enabled(r.Context(), slog.LevelDebug) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		slog.Debug("request", "method", r.Method, "path", r.URL.Path, "duration", time.Since(start))
+	})
 }
