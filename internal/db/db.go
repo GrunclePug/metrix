@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 
 	"github.com/grunclepug/metrix/internal/model"
@@ -29,7 +30,13 @@ type Store struct {
 // New opens the database at dbPath, migrates it, and returns a Store.
 // The write pool is opened, pinged and migrated before the read pool.
 func New(dbPath string) (*Store, error) {
-	uri := "file:" + (&url.URL{Path: dbPath}).EscapedPath()
+	// Two pools on one database need a real file; ":memory:" would give each
+	// connection its own empty database.
+	if dbPath == "" || dbPath == ":memory:" {
+		return nil, fmt.Errorf("sqlite path %q: a database file path is required", dbPath)
+	}
+	// Clean collapses a leading "//", which SQLite would read as a URI authority.
+	uri := "file:" + (&url.URL{Path: filepath.Clean(dbPath)}).EscapedPath()
 
 	write, err := sql.Open("sqlite", uri+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
 	if err != nil {
@@ -548,7 +555,7 @@ func (s *Store) GetNodeByID(id int) (model.Node, error) {
 func getNodeByID(q queryer, id int) (model.Node, error) {
 	var n model.Node
 	var dsID sql.NullInt64
-	err := q.QueryRow(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	err := q.QueryRow(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE id = ?`, id).
 		Scan(&n.ID, &n.DashboardID, &dsID, &n.Slug, &n.Type, &n.Title, &n.LabelPosition, &n.ColorMode, &n.ScaleContent, &n.HideValue, &n.HideThresholdCols, &n.Compact, &n.RefreshInterval, &n.X, &n.Y, &n.W, &n.H, &n.Weight)
 
@@ -578,7 +585,7 @@ func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
 }
 
 func getNodesByDashboard(q queryer, dashboardID int) ([]model.Node, error) {
-	rows, err := q.Query(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	rows, err := q.Query(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE dashboard_id = ?`, dashboardID)
 	if err != nil {
 		return nil, err
@@ -885,7 +892,7 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 	newDashID, _ := res.LastInsertId()
 
 	// 3. Clone all nodes
-	rows, err := tx.Query(`SELECT id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	rows, err := tx.Query(`SELECT id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE dashboard_id = ?`, id)
 	if err != nil {
 		return err

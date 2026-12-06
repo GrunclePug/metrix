@@ -217,22 +217,39 @@ func TestPragmasApplied(t *testing.T) {
 	}
 }
 
-// A path with URI metacharacters must be escaped, not parsed as query parameters.
+// Paths with URI metacharacters or a leading "//" must open the literal file.
 func TestPathEscaping(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "my db?mode=ro#x%20.db")
-	store, err := New(dbPath)
-	if err != nil {
-		t.Fatalf("New(%q): %v", dbPath, err)
+	tests := []struct{ name, open, file string }{
+		{"metacharacters", filepath.Join(dir, "my db?mode=ro#x%20.db"), filepath.Join(dir, "my db?mode=ro#x%20.db")},
+		{"leading double slash", "/" + filepath.Join(dir, "double.db"), filepath.Join(dir, "double.db")},
 	}
-	if err := store.CreateDashboardGroup("g"); err != nil {
-		t.Fatalf("write through escaped path: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, err := New(tt.open)
+			if err != nil {
+				t.Fatalf("New(%q): %v", tt.open, err)
+			}
+			if err := store.CreateDashboardGroup("g"); err != nil {
+				t.Fatalf("write through escaped path: %v", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(tt.file); err != nil {
+				t.Errorf("database not created at the literal path: %v", err)
+			}
+		})
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dbPath); err != nil {
-		t.Errorf("database not created at the literal path: %v", err)
+}
+
+// An in-memory database cannot be shared by two pools, so it is rejected.
+func TestNewRejectsNonFilePaths(t *testing.T) {
+	for _, p := range []string{"", ":memory:"} {
+		if s, err := New(p); err == nil {
+			s.Close()
+			t.Errorf("New(%q) succeeded, want an error", p)
+		}
 	}
 }
 
@@ -281,21 +298,38 @@ func TestReadersDoNotBlockOnWriter(t *testing.T) {
 	}
 }
 
-// Close checkpoints the WAL into the main database file.
+// Close checkpoints the WAL into the main database file. An outside connection
+// stays open so SQLite's own last-close checkpoint cannot hide a missing one.
 func TestCloseCheckpointsWAL(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "metrix.db")
 	store, err := New(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	other, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var n int
+	if err := other.QueryRow("SELECT COUNT(*) FROM metrix_dashboard_groups").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CreateDashboardGroup("g"); err != nil {
 		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dbPath + "-wal"); err != nil || fi.Size() == 0 {
+		t.Fatalf("expected a non-empty WAL before close (err %v)", err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if fi, err := os.Stat(dbPath + "-wal"); err == nil && fi.Size() != 0 {
-		t.Errorf("expected empty or removed WAL after close, got %d bytes", fi.Size())
+	fi, err := os.Stat(dbPath + "-wal")
+	if err != nil {
+		t.Fatalf("WAL should remain while another connection is open: %v", err)
+	}
+	if fi.Size() != 0 {
+		t.Errorf("expected a truncated WAL after close, got %d bytes", fi.Size())
 	}
 
 	reopened, err := New(dbPath)

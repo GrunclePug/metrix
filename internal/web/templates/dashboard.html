@@ -69,13 +69,19 @@ function toggleEditMode() {
     btn.innerText = grid.classList.contains('edit-active') ? "Exit Edit Mode" : "Edit Mode";
 }
 
-let activeItem = null;
-let isResizing = false;
-let isMoving = false;
-let startX, startY, startW, startH, startGridX, startGridY;
+// This script runs again on every boosted visit to a dashboard, so state uses
+// var and the document listeners are registered only once.
+var activeItem = null;
+var isResizing = false;
+var isMoving = false;
+var startX, startY, startW, startH, startGridX, startGridY;
+
+if (!window.metrixGridListeners) {
+window.metrixGridListeners = true;
 
 document.addEventListener('mousedown', function(e) {
-    if (!document.getElementById('grid').classList.contains('edit-active')) return;
+    const grid = document.getElementById('grid');
+    if (!grid || !grid.classList.contains('edit-active')) return;
     if (e.target.closest('.node-actions')) return;
 
     const item = e.target.closest('.grid-stack-item');
@@ -104,6 +110,7 @@ document.addEventListener('mousemove', function(e) {
     if (!activeItem) return;
 
     const grid = document.getElementById('grid');
+    if (!grid) return;
     const colWidth = grid.offsetWidth / 96;
     const rowHeight = 20; 
 
@@ -154,5 +161,6 @@ document.addEventListener('mouseup', function() {
     isResizing = false;
     isMoving = false;
 });
+}
 </script>
 {{end}}

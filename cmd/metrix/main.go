@@ -58,11 +58,6 @@ func run() int {
 	if dataDir == "" {
 		dataDir = "."
 	}
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		slog.Error("failed to create data directory", "dir", dataDir, "err", err)
-		return 1
-	}
-
 	defaultDBPath := os.Getenv("DB_PATH")
 	if defaultDBPath == "" {
 		defaultDBPath = filepath.Join(dataDir, "metrix.db")
@@ -79,6 +74,11 @@ func run() int {
 	if *showVersion {
 		fmt.Println(Version)
 		return 0
+	}
+
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		slog.Error("failed to create data directory", "dir", dataDir, "err", err)
+		return 1
 	}
 
 	// 3. Initialize Internal Storage (SQLite)

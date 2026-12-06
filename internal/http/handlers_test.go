@@ -86,6 +86,7 @@ func TestBaseLayoutUsesHtmx4(t *testing.T) {
 	for _, want := range []string{
 		`hx-boost:inherited="true"`,
 		`<meta name="htmx-config" content='{"noSwap": [204, 304, "4xx", "5xx"]}'>`,
+		`htmx:before:history:update`,
 		`src="/static/js/htmx.min.js"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -121,6 +122,12 @@ func TestNodeDataHasStableIDs(t *testing.T) {
 	s, store := newTestServer(t)
 	nodeID := seedNode(t, store)
 	id := strconv.Itoa(nodeID)
+	node, err := store.GetNodeByID(nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Groups are keyed by query id, so reordering queries keeps their elements.
+	q := strconv.Itoa(node.Queries[0].ID)
 
 	for range 2 {
 		res, body := do(t, s, httptest.NewRequest(http.MethodGet, "/api/node/data/"+id, nil))
@@ -130,8 +137,8 @@ func TestNodeDataHasStableIDs(t *testing.T) {
 		for _, want := range []string{
 			`id="node-` + id + `-content"`,
 			`id="node-` + id + `-tiles"`,
-			`id="node-` + id + `-q0-r0"`,
-			`id="node-` + id + `-q0-r1"`,
+			`id="node-` + id + `-q` + q + `-r0"`,
+			`id="node-` + id + `-q` + q + `-r1"`,
 			">cpu<", ">mem<",
 		} {
 			if !strings.Contains(body, want) {
@@ -142,18 +149,29 @@ func TestNodeDataHasStableIDs(t *testing.T) {
 }
 
 func TestNodeDelete(t *testing.T) {
-	s, store := newTestServer(t)
-	nodeID := seedNode(t, store)
+	for _, path := range []string{"/n/delete", "/n/delete/"} {
+		t.Run(path, func(t *testing.T) {
+			s, store := newTestServer(t)
+			nodeID := seedNode(t, store)
+			id := strconv.Itoa(nodeID)
 
-	form := url.Values{"id": {strconv.Itoa(nodeID)}}
-	req := httptest.NewRequest(http.MethodPost, "/n/delete", strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	res, body := do(t, s, req)
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d: %s", res.StatusCode, body)
-	}
-	if _, err := store.GetNodeByID(nodeID); err == nil {
-		t.Error("node still exists after delete")
+			get := httptest.NewRequest(http.MethodGet, path+"?id="+id, nil)
+			do(t, s, get)
+			if _, err := store.GetNodeByID(nodeID); err != nil {
+				t.Fatalf("GET deleted the node: %v", err)
+			}
+
+			form := url.Values{"id": {id}}
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			res, body := do(t, s, req)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("status %d: %s", res.StatusCode, body)
+			}
+			if _, err := store.GetNodeByID(nodeID); err == nil {
+				t.Error("node still exists after delete")
+			}
+		})
 	}
 }
 

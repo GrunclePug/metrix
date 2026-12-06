@@ -252,7 +252,7 @@
             }
         }
 
-        const list = document.getElementById('queries-list');
+        var list = document.getElementById('queries-list');
 
         function moveQueryDown(btn) {
             const card = btn.closest('.query-card');
@@ -263,7 +263,7 @@
             }
         }
 
-        let dragSrcEl = null;
+        var dragSrcEl = null;
 
         function dragQuery(e) {
             dragSrcEl = e.currentTarget;

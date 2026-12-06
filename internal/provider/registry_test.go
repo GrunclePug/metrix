@@ -10,7 +10,7 @@ import (
 
 // A failed creation must release its pool and stay cached until the backoff expires.
 func TestRegistryFailedInitIsCachedAndReleased(t *testing.T) {
-	const dsn = "u:p@tcp(127.0.0.1:1)/x?timeout=200ms"
+	const dsn = "u:p@tcp(localhost:1)/x?timeout=200ms"
 	reg := NewRegistry()
 	defer reg.Close()
 

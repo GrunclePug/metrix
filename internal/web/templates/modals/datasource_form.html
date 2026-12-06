@@ -41,8 +41,8 @@
     </div>
 
     <script>
-        const helpText = {
-            mysql: "Format: username:password@tcp(hostname:3306)/database\nExample: root:secret@tcp(127.0.0.1:3306)/logit?parseTime=true",
+        var helpText = {
+            mysql: "Format: username:password@tcp(hostname:3306)/database\nExample: user:secret@tcp(db.example.com:3306)/metrics?parseTime=true",
             influxdb: "Format: http://url?org=org-name&bucket=bucket-name&token=auth-token\nExample: http://localhost:8086?org=my-org&bucket=telemetry&token=xyz...",
             json_api: "Base URL or full URL\nExample: https://api.github.com",
             webhook: "A secret token for security validation (optional, can be empty)\nExample: my-super-secret-token"

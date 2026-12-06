@@ -62,6 +62,13 @@
          noSwap keeps 4xx/5xx error bodies from replacing page content, as in htmx 2. */}}
     <meta name="htmx-config" content='{"noSwap": [204, 304, "4xx", "5xx"]}'>
     <script src="/static/js/htmx.min.js"></script>
+    <script>
+        // htmx 4 still updates history when an error response is not swapped,
+        // which would leave the address bar on a page that failed to load.
+        document.addEventListener('htmx:before:history:update', function (evt) {
+            if (evt.detail.response && evt.detail.response.status >= 400) evt.preventDefault();
+        });
+    </script>
 </head>
 <body hx-boost:inherited="true" class="h-full font-mono flex flex-col m-0">
     <nav class="flex justify-between items-center px-8 py-4 bg-surface border-b border-border-custom shadow-lg">
