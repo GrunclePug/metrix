@@ -676,13 +676,21 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 		return
 	}
 
+	// The same URL serves a full page or a #main-content fragment.
+	w.Header().Add("Vary", "HX-Request, HX-Target")
 	entry := "base"
-	if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == "main-content" {
+	if isMainContentRequest(r) {
 		entry = "content"
 	}
 	if err := tmpl.ExecuteTemplate(w, entry, data); err != nil {
 		slog.Error("template execution failed", "template", name, "err", err)
 	}
+}
+
+// isMainContentRequest reports whether htmx asked to swap only #main-content.
+// htmx 4 sends HX-Target as "tag#id", for example "main#main-content".
+func isMainContentRequest(r *http.Request) bool {
+	return r.Header.Get("HX-Request") == "true" && strings.HasSuffix(r.Header.Get("HX-Target"), "#main-content")
 }
 
 func (s *Server) renderComponent(w http.ResponseWriter, name string, data interface{}) {

@@ -11,7 +11,7 @@ func TestJSONAPIProvider_Fetch(t *testing.T) {
 	// Mock response from Specula API
 	mockResponse := `[
   {
-    "host": "8.8.8.8",
+    "host": "dns.example.com",
     "name": "Google DNS",
     "groups": [
       "dns",

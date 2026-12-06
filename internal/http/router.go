@@ -133,9 +133,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/datasources/delete", s.requireWriteMode(s.handleDatasourceDelete()))
 
 	// --- Node Management (The "Node Form") ---
-	s.mux.HandleFunc("/n/create", s.requireWriteMode(s.handleNodeCreate()))  // GET (form) / POST (action)
-	s.mux.HandleFunc("/n/edit/", s.requireWriteMode(s.handleNodeEdit()))     // GET (form) / POST (update)
-	s.mux.HandleFunc("/n/delete/", s.requireWriteMode(s.handleNodeDelete())) // POST/DELETE action
+	s.mux.HandleFunc("/n/create", s.requireWriteMode(s.handleNodeCreate())) // GET (form) / POST (action)
+	s.mux.HandleFunc("/n/edit/", s.requireWriteMode(s.handleNodeEdit()))    // GET (form) / POST (update)
+	s.mux.HandleFunc("POST /n/delete", s.requireWriteMode(s.handleNodeDelete()))
+	s.mux.HandleFunc("POST /n/delete/", s.requireWriteMode(s.handleNodeDelete())) // older spelling
 
 	// --- Live Telemetry & Grid Actions ---
 	// HTMX hits these for real-time updates and drag-and-drop state

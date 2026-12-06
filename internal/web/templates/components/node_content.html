@@ -1,5 +1,5 @@
-<div class="h-full w-full">
-    {{$node := .Node}}
+{{$node := .Node}}
+<div id="node-{{$node.ID}}-content" class="h-full w-full">
     
     {{if eq .Node.Type "table"}}
         {{/* --- Table View --- */}}
@@ -27,7 +27,7 @@
                 {{$rowClass := ""}}
                 {{if eq $node.ColorMode "background"}} {{$rowClass = "row-bg-mode"}} {{end}}
 
-                <div class="overflow-auto max-h-full mb-6">
+                <div id="node-{{$node.ID}}-q{{$q.ID}}" class="overflow-auto max-h-full mb-6">
                     <table class="w-full border-collapse {{$tableTextSize}}">
                         <thead>
                             <tr class="border-b border-border-custom">
@@ -63,7 +63,7 @@
                                 {{$trClass = "border-b border-border-custom"}}
                             {{end}}
                             
-                            <tr class="{{$trClass}} hover:bg-white/5 transition {{if and (mod $index 2) (ne $node.ColorMode "background")}}bg-white/[0.02]{{end}}">
+                            <tr id="node-{{$node.ID}}-q{{$q.ID}}-r{{$index}}" class="{{$trClass}} hover:bg-white/5 transition {{if and (mod $index 2) (ne $node.ColorMode "background")}}bg-white/[0.02]{{end}}">
                                 {{range $row}}
                                     {{if not (shouldHideCol .Key $q $node.HideThresholdCols)}}
                                         {{$cellState := getWinner .Value .Key $q.Rules}}
@@ -84,15 +84,15 @@
                 {{end}}
             {{end}}
         {{else}}
-            <div class="flex items-center justify-center h-full text-gray-500 font-mono text-xs p-4">No results</div>
+            <div id="node-{{$node.ID}}-empty" class="flex items-center justify-center h-full text-gray-500 font-mono text-xs p-4">No results</div>
         {{end}}
 
     {{else}}
         {{/* --- Status Panel (Multi-Grid) --- */}}
-        <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] auto-rows-fr {{if $node.Compact}}gap-1 p-1{{else}}gap-2 p-2{{end}} h-full w-full">
+        <div id="node-{{$node.ID}}-tiles" class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] auto-rows-fr {{if $node.Compact}}gap-1 p-1{{else}}gap-2 p-2{{end}} h-full w-full">
             {{range $gIdx, $g := .QueryGroups}}
                 {{$q := $g.Query}}
-                {{range $g.Results}}
+                {{range $rIdx, $row := $g.Results}}
                     {{$val := ""}}
                     {{$label := ""}}
                     {{$hasLabel := false}}
@@ -166,7 +166,7 @@
                         {{end}}
                     {{end}}
 
-                    <div class="{{$tileClass}}">
+                    <div id="node-{{$node.ID}}-q{{$q.ID}}-r{{$rIdx}}" class="{{$tileClass}}">
                         <span class="status-tile-label text-gray-500 font-bold text-[10px] uppercase tracking-wider font-mono">{{$label}}</span>
                         {{if not $node.HideValue}}
                             <span class="status-tile-value {{$valClass}}">
@@ -176,7 +176,7 @@
                     </div>
                 {{end}}
             {{else}}
-                <div class="flex items-center justify-center h-full text-gray-500 col-span-full font-mono text-xs p-4">No results</div>
+                <div id="node-{{$node.ID}}-empty" class="flex items-center justify-center h-full text-gray-500 col-span-full font-mono text-xs p-4">No results</div>
             {{end}}
         </div>
     {{end}}

@@ -1,10 +1,14 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
 
 	"github.com/grunclepug/metrix/internal/model"
@@ -15,31 +19,54 @@ import (
 //go:embed schema.sql
 var schema string
 
+// Store holds two pools on the same SQLite file: write has a single
+// connection for mutations, write transactions and checkpoints; read serves
+// standalone queries concurrently from WAL snapshots.
 type Store struct {
-	Conn *sql.DB
+	write *sql.DB
+	read  *sql.DB
 }
 
+// New opens the database at dbPath, migrates it, and returns a Store.
+// The write pool is opened, pinged and migrated before the read pool.
 func New(dbPath string) (*Store, error) {
-	// Pragmas are applied to every new connection.
-	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
+	// Two pools on one database need a real file; ":memory:" would give each
+	// connection its own empty database.
+	if dbPath == "" || dbPath == ":memory:" {
+		return nil, fmt.Errorf("sqlite path %q: a database file path is required", dbPath)
+	}
+	// Clean collapses a leading "//", which SQLite would read as a URI authority.
+	uri := "file:" + (&url.URL{Path: filepath.Clean(dbPath)}).EscapedPath()
+
+	write, err := sql.Open("sqlite", uri+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate")
 	if err != nil {
-		return nil, fmt.Errorf("failed to open sqlite: %w", err)
+		return nil, fmt.Errorf("open sqlite writer: %w", err)
 	}
-
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to ping sqlite: %w", err)
+	write.SetMaxOpenConns(1)
+	write.SetMaxIdleConns(1)
+	if err := write.Ping(); err != nil {
+		write.Close()
+		return nil, fmt.Errorf("ping sqlite writer: %w", err)
 	}
-
-	db.SetMaxOpenConns(1)
-
-	if err := migrate(db); err != nil {
-		db.Close()
+	if err := migrate(write); err != nil {
+		write.Close()
 		return nil, err
 	}
 
-	return &Store{Conn: db}, nil
+	read, err := sql.Open("sqlite", uri+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		write.Close()
+		return nil, fmt.Errorf("open sqlite reader: %w", err)
+	}
+	read.SetMaxOpenConns(4)
+	read.SetMaxIdleConns(4)
+	if err := read.Ping(); err != nil {
+		read.Close()
+		write.Close()
+		return nil, fmt.Errorf("ping sqlite reader: %w", err)
+	}
+
+	return &Store{write: write, read: read}, nil
 }
 
 func migrate(db *sql.DB) error {
@@ -233,7 +260,7 @@ func migrateNodeQueries(db *sql.DB) error {
 	}
 	var legacy []legacyQuery
 
-	// Buffer rows before writing; the store has a single connection.
+	// Buffer rows before writing; the write pool has a single connection.
 	rows, err := tx.Query("SELECT id, query, label_key, value_key, unit FROM metrix_nodes")
 	if err != nil {
 		return err
@@ -331,14 +358,37 @@ func rebuildNodesTable(db *sql.DB) error {
 	return nil
 }
 
+// Checkpoint copies the WAL back into the database file and truncates it.
+// SQLite reports a blocked checkpoint in its result row, not as an error.
+func (s *Store) Checkpoint() error {
+	var busy, logFrames, checkpointed int
+	if err := s.write.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("wal checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("wal checkpoint blocked: %d of %d frames checkpointed", checkpointed, logFrames)
+	}
+	return nil
+}
+
+// Close closes the read pool, checkpoints the WAL, then closes the write pool.
 func (s *Store) Close() error {
-	return s.Conn.Close()
+	readErr := s.read.Close()
+	if readErr != nil {
+		readErr = fmt.Errorf("close sqlite reader: %w", readErr)
+	}
+	ckptErr := s.Checkpoint()
+	writeErr := s.write.Close()
+	if writeErr != nil {
+		writeErr = fmt.Errorf("close sqlite writer: %w", writeErr)
+	}
+	return errors.Join(readErr, ckptErr, writeErr)
 }
 
 // --- Dashboard Methods ---
 
 func (s *Store) GetAllDashboards() ([]model.Dashboard, error) {
-	rows, err := s.Conn.Query("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards ORDER BY weight ASC, id ASC")
+	rows, err := s.read.Query("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards ORDER BY weight ASC, id ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +412,7 @@ func (s *Store) GetAllDashboards() ([]model.Dashboard, error) {
 func (s *Store) GetDashboardBySlug(slug string) (model.Dashboard, error) {
 	var d model.Dashboard
 	var grpID sql.NullInt64
-	err := s.Conn.QueryRow("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards WHERE slug = ?", slug).
+	err := s.read.QueryRow("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards WHERE slug = ?", slug).
 		Scan(&d.ID, &d.Slug, &d.Name, &d.RefreshInterval, &grpID, &d.Weight)
 	if err == nil && grpID.Valid {
 		d.GroupID = int(grpID.Int64)
@@ -375,20 +425,20 @@ func (s *Store) CreateDashboard(d model.Dashboard) error {
 	if d.GroupID > 0 {
 		grpID = d.GroupID
 	}
-	_, err := s.Conn.Exec("INSERT INTO metrix_dashboards (slug, name, refresh_interval, group_id, weight) VALUES (?, ?, ?, ?, (SELECT IFNULL(MAX(weight), 0) + 1 FROM metrix_dashboards))",
+	_, err := s.write.Exec("INSERT INTO metrix_dashboards (slug, name, refresh_interval, group_id, weight) VALUES (?, ?, ?, ?, (SELECT IFNULL(MAX(weight), 0) + 1 FROM metrix_dashboards))",
 		d.Slug, d.Name, d.RefreshInterval, grpID)
 	return err
 }
 
 func (s *Store) DeleteDashboard(id int) error {
-	_, err := s.Conn.Exec("DELETE FROM metrix_dashboards WHERE id = ?", id)
+	_, err := s.write.Exec("DELETE FROM metrix_dashboards WHERE id = ?", id)
 	return err
 }
 
 func (s *Store) GetDashboardByID(id int) (model.Dashboard, error) {
 	var d model.Dashboard
 	var grpID sql.NullInt64
-	err := s.Conn.QueryRow("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards WHERE id = ?", id).
+	err := s.read.QueryRow("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards WHERE id = ?", id).
 		Scan(&d.ID, &d.Slug, &d.Name, &d.RefreshInterval, &grpID, &d.Weight)
 	if err == nil && grpID.Valid {
 		d.GroupID = int(grpID.Int64)
@@ -401,7 +451,7 @@ func (s *Store) UpdateDashboard(d model.Dashboard) error {
 	if d.GroupID > 0 {
 		grpID = d.GroupID
 	}
-	_, err := s.Conn.Exec("UPDATE metrix_dashboards SET slug = ?, name = ?, refresh_interval = ?, group_id = ?, weight = ? WHERE id = ?",
+	_, err := s.write.Exec("UPDATE metrix_dashboards SET slug = ?, name = ?, refresh_interval = ?, group_id = ?, weight = ? WHERE id = ?",
 		d.Slug, d.Name, d.RefreshInterval, grpID, d.Weight, d.ID)
 	return err
 }
@@ -409,7 +459,7 @@ func (s *Store) UpdateDashboard(d model.Dashboard) error {
 // --- Datasource Methods ---
 
 func (s *Store) GetAllDatasources() ([]model.Datasource, error) {
-	rows, err := s.Conn.Query("SELECT id, name, type, dsn FROM metrix_datasources")
+	rows, err := s.read.Query("SELECT id, name, type, dsn FROM metrix_datasources")
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +479,7 @@ func (s *Store) GetAllDatasources() ([]model.Datasource, error) {
 // GetDatasourceByID loads a datasource, excluding its webhook payload.
 func (s *Store) GetDatasourceByID(id int) (model.Datasource, error) {
 	var ds model.Datasource
-	err := s.Conn.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE id = ?", id).
+	err := s.read.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE id = ?", id).
 		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN)
 	return ds, err
 }
@@ -437,7 +487,7 @@ func (s *Store) GetDatasourceByID(id int) (model.Datasource, error) {
 // GetDatasourceByName loads a datasource, excluding its webhook payload.
 func (s *Store) GetDatasourceByName(name string) (model.Datasource, error) {
 	var ds model.Datasource
-	err := s.Conn.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE name = ?", name).
+	err := s.read.QueryRow("SELECT id, name, type, dsn FROM metrix_datasources WHERE name = ?", name).
 		Scan(&ds.ID, &ds.Name, &ds.Type, &ds.DSN)
 	return ds, err
 }
@@ -445,36 +495,67 @@ func (s *Store) GetDatasourceByName(name string) (model.Datasource, error) {
 // GetWebhookPayload returns the last payload stored for a webhook datasource.
 func (s *Store) GetWebhookPayload(id int) (string, error) {
 	var payload string
-	err := s.Conn.QueryRow("SELECT IFNULL(last_payload, '') FROM metrix_datasources WHERE id = ?", id).Scan(&payload)
+	err := s.read.QueryRow("SELECT IFNULL(last_payload, '') FROM metrix_datasources WHERE id = ?", id).Scan(&payload)
 	return payload, err
 }
 
 func (s *Store) CreateDatasource(ds model.Datasource) error {
-	_, err := s.Conn.Exec("INSERT INTO metrix_datasources (name, type, dsn, last_payload) VALUES (?, ?, ?, ?)",
+	_, err := s.write.Exec("INSERT INTO metrix_datasources (name, type, dsn, last_payload) VALUES (?, ?, ?, ?)",
 		ds.Name, ds.Type, ds.DSN, ds.LastPayload)
 	return err
 }
 
 func (s *Store) UpdateDatasource(ds model.Datasource) error {
-	_, err := s.Conn.Exec("UPDATE metrix_datasources SET name = ?, type = ?, dsn = ? WHERE id = ?",
+	_, err := s.write.Exec("UPDATE metrix_datasources SET name = ?, type = ?, dsn = ? WHERE id = ?",
 		ds.Name, ds.Type, ds.DSN, ds.ID)
 	return err
 }
 
 func (s *Store) UpdateWebhookPayload(id int, payload string) error {
-	_, err := s.Conn.Exec("UPDATE metrix_datasources SET last_payload = ? WHERE id = ?", payload, id)
+	_, err := s.write.Exec("UPDATE metrix_datasources SET last_payload = ? WHERE id = ?", payload, id)
 	return err
 }
 
 func (s *Store) DeleteDatasource(id int) error {
-	_, err := s.Conn.Exec("DELETE FROM metrix_datasources WHERE id = ?", id)
+	_, err := s.write.Exec("DELETE FROM metrix_datasources WHERE id = ?", id)
 	return err
 }
 
+// queryer is satisfied by *sql.DB and *sql.Tx.
+type queryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// readSnapshot runs fn inside a read-only transaction on the read pool, so
+// multi-statement reads see one consistent WAL snapshot.
+func (s *Store) readSnapshot(fn func(tx *sql.Tx) error) error {
+	tx, err := s.read.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetNodeByID loads a node with its queries and rules from one snapshot.
 func (s *Store) GetNodeByID(id int) (model.Node, error) {
 	var n model.Node
+	err := s.readSnapshot(func(tx *sql.Tx) error {
+		var err error
+		n, err = getNodeByID(tx, id)
+		return err
+	})
+	return n, err
+}
+
+func getNodeByID(q queryer, id int) (model.Node, error) {
+	var n model.Node
 	var dsID sql.NullInt64
-	err := s.Conn.QueryRow(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	err := q.QueryRow(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE id = ?`, id).
 		Scan(&n.ID, &n.DashboardID, &dsID, &n.Slug, &n.Type, &n.Title, &n.LabelPosition, &n.ColorMode, &n.ScaleContent, &n.HideValue, &n.HideThresholdCols, &n.Compact, &n.RefreshInterval, &n.X, &n.Y, &n.W, &n.H, &n.Weight)
 
@@ -484,7 +565,7 @@ func (s *Store) GetNodeByID(id int) (model.Node, error) {
 	if dsID.Valid {
 		n.DatasourceID = int(dsID.Int64)
 	}
-	queries, err := s.loadQueries("q.node_id = ?", n.ID)
+	queries, err := loadQueries(q, "q.node_id = ?", n.ID)
 	if err != nil {
 		return n, err
 	}
@@ -492,8 +573,19 @@ func (s *Store) GetNodeByID(id int) (model.Node, error) {
 	return n, nil
 }
 
+// GetNodesByDashboard loads a dashboard's nodes with their queries and rules from one snapshot.
 func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
-	rows, err := s.Conn.Query(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	var nodes []model.Node
+	err := s.readSnapshot(func(tx *sql.Tx) error {
+		var err error
+		nodes, err = getNodesByDashboard(tx, dashboardID)
+		return err
+	})
+	return nodes, err
+}
+
+func getNodesByDashboard(q queryer, dashboardID int) ([]model.Node, error) {
+	rows, err := q.Query(`SELECT id, dashboard_id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE dashboard_id = ?`, dashboardID)
 	if err != nil {
 		return nil, err
@@ -518,7 +610,7 @@ func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
 	}
 	rows.Close()
 
-	queries, err := s.loadQueries("q.node_id IN (SELECT id FROM metrix_nodes WHERE dashboard_id = ?)", dashboardID)
+	queries, err := loadQueries(q, "q.node_id IN (SELECT id FROM metrix_nodes WHERE dashboard_id = ?)", dashboardID)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +622,7 @@ func (s *Store) GetNodesByDashboard(dashboardID int) ([]model.Node, error) {
 }
 
 func (s *Store) CreateNode(n model.Node) error {
-	tx, err := s.Conn.Begin()
+	tx, err := s.write.Begin()
 	if err != nil {
 		return err
 	}
@@ -571,7 +663,7 @@ func (s *Store) CreateNode(n model.Node) error {
 }
 
 func (s *Store) UpdateNode(n model.Node) error {
-	tx, err := s.Conn.Begin()
+	tx, err := s.write.Begin()
 	if err != nil {
 		return err
 	}
@@ -614,12 +706,12 @@ func (s *Store) UpdateNode(n model.Node) error {
 }
 
 func (s *Store) UpdateNodePosition(id, x, y, w, h, weight int) error {
-	_, err := s.Conn.Exec("UPDATE metrix_nodes SET x = ?, y = ?, w = ?, h = ?, weight = ? WHERE id = ?", x, y, w, h, weight, id)
+	_, err := s.write.Exec("UPDATE metrix_nodes SET x = ?, y = ?, w = ?, h = ?, weight = ? WHERE id = ?", x, y, w, h, weight, id)
 	return err
 }
 
 func (s *Store) DeleteNode(id int) error {
-	_, err := s.Conn.Exec("DELETE FROM metrix_nodes WHERE id = ?", id)
+	_, err := s.write.Exec("DELETE FROM metrix_nodes WHERE id = ?", id)
 	return err
 }
 
@@ -627,8 +719,8 @@ func (s *Store) DeleteNode(id int) error {
 
 // loadQueries returns queries with their rules, keyed by node id.
 // nodeFilter is a condition on metrix_node_queries aliased as q.
-func (s *Store) loadQueries(nodeFilter string, arg interface{}) (map[int][]model.NodeQuery, error) {
-	rows, err := s.Conn.Query(`SELECT q.id, q.node_id, q.query, q.label_key, q.custom_label, q.value_key, q.unit, q.weight
+func loadQueries(qr queryer, nodeFilter string, arg interface{}) (map[int][]model.NodeQuery, error) {
+	rows, err := qr.Query(`SELECT q.id, q.node_id, q.query, q.label_key, q.custom_label, q.value_key, q.unit, q.weight
 		FROM metrix_node_queries q WHERE `+nodeFilter+` ORDER BY q.weight ASC, q.id ASC`, arg)
 	if err != nil {
 		return nil, err
@@ -652,7 +744,7 @@ func (s *Store) loadQueries(nodeFilter string, arg interface{}) (map[int][]model
 	}
 	rows.Close()
 
-	rules, err := s.loadRules(nodeFilter, arg)
+	rules, err := loadRules(qr, nodeFilter, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -668,8 +760,8 @@ func (s *Store) loadQueries(nodeFilter string, arg interface{}) (map[int][]model
 // --- Rule Methods ---
 
 // loadRules returns rules for the queries matched by nodeFilter, keyed by query id.
-func (s *Store) loadRules(nodeFilter string, arg interface{}) (map[int][]model.Rule, error) {
-	rows, err := s.Conn.Query(`SELECT r.id, r.query_id, r.property, r.operator, r.value, r.state
+func loadRules(qr queryer, nodeFilter string, arg interface{}) (map[int][]model.Rule, error) {
+	rows, err := qr.Query(`SELECT r.id, r.query_id, r.property, r.operator, r.value, r.state
 		FROM metrix_rules r JOIN metrix_node_queries q ON q.id = r.query_id
 		WHERE `+nodeFilter+` ORDER BY r.id ASC`, arg)
 	if err != nil {
@@ -695,7 +787,7 @@ func (s *Store) loadRules(nodeFilter string, arg interface{}) (map[int][]model.R
 // --- Dashboard Group Methods ---
 
 func (s *Store) GetAllDashboardGroups() ([]model.DashboardGroup, error) {
-	rows, err := s.Conn.Query("SELECT id, name, weight FROM metrix_dashboard_groups ORDER BY weight ASC, id ASC")
+	rows, err := s.read.Query("SELECT id, name, weight FROM metrix_dashboard_groups ORDER BY weight ASC, id ASC")
 	if err != nil {
 		return nil, err
 	}
@@ -713,17 +805,17 @@ func (s *Store) GetAllDashboardGroups() ([]model.DashboardGroup, error) {
 }
 
 func (s *Store) CreateDashboardGroup(name string) error {
-	_, err := s.Conn.Exec("INSERT INTO metrix_dashboard_groups (name, weight) VALUES (?, (SELECT IFNULL(MAX(weight), 0) + 1 FROM metrix_dashboard_groups))", name)
+	_, err := s.write.Exec("INSERT INTO metrix_dashboard_groups (name, weight) VALUES (?, (SELECT IFNULL(MAX(weight), 0) + 1 FROM metrix_dashboard_groups))", name)
 	return err
 }
 
 func (s *Store) DeleteDashboardGroup(id int) error {
-	_, err := s.Conn.Exec("DELETE FROM metrix_dashboard_groups WHERE id = ?", id)
+	_, err := s.write.Exec("DELETE FROM metrix_dashboard_groups WHERE id = ?", id)
 	return err
 }
 
 func (s *Store) UpdateDashboardGroup(id int, name string, weight int) error {
-	_, err := s.Conn.Exec("UPDATE metrix_dashboard_groups SET name = ?, weight = ? WHERE id = ?", name, weight, id)
+	_, err := s.write.Exec("UPDATE metrix_dashboard_groups SET name = ?, weight = ? WHERE id = ?", name, weight, id)
 	return err
 }
 
@@ -738,7 +830,7 @@ func (s *Store) SwapDashboardGroupWeights(a, b int) error {
 }
 
 func (s *Store) swapWeights(table string, a, b int) error {
-	tx, err := s.Conn.Begin()
+	tx, err := s.write.Begin()
 	if err != nil {
 		return err
 	}
@@ -767,12 +859,12 @@ func (s *Store) UpdateDashboardGroupAssociation(dashID int, groupID *int, weight
 	} else {
 		grpVal = nil
 	}
-	_, err := s.Conn.Exec("UPDATE metrix_dashboards SET group_id = ?, weight = ? WHERE id = ?", grpVal, weight, dashID)
+	_, err := s.write.Exec("UPDATE metrix_dashboards SET group_id = ?, weight = ? WHERE id = ?", grpVal, weight, dashID)
 	return err
 }
 
 func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
-	tx, err := s.Conn.Begin()
+	tx, err := s.write.Begin()
 	if err != nil {
 		return err
 	}
@@ -800,7 +892,7 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 	newDashID, _ := res.LastInsertId()
 
 	// 3. Clone all nodes
-	rows, err := tx.Query(`SELECT id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight 
+	rows, err := tx.Query(`SELECT id, datasource_id, slug, type, title, label_position, color_mode, scale_content, hide_value, hide_threshold_cols, compact, refresh_interval, x, y, w, h, weight
 		FROM metrix_nodes WHERE dashboard_id = ?`, id)
 	if err != nil {
 		return err
@@ -910,13 +1002,19 @@ func (s *Store) CloneDashboard(id int, newName string, newSlug string) error {
 }
 
 func (s *Store) GetDashboardExportData(dashboardID int) (string, error) {
-	dash, err := s.GetDashboardByID(dashboardID)
-	if err != nil {
-		return "", err
-	}
-
-	// Fetch all nodes, with their queries and rules
-	nodes, err := s.GetNodesByDashboard(dashboardID)
+	var dash model.Dashboard
+	var nodes []model.Node
+	err := s.readSnapshot(func(tx *sql.Tx) error {
+		var grpID sql.NullInt64
+		if err := tx.QueryRow("SELECT id, slug, name, refresh_interval, group_id, weight FROM metrix_dashboards WHERE id = ?", dashboardID).
+			Scan(&dash.ID, &dash.Slug, &dash.Name, &dash.RefreshInterval, &grpID, &dash.Weight); err != nil {
+			return err
+		}
+		// Fetch all nodes, with their queries and rules
+		var err error
+		nodes, err = getNodesByDashboard(tx, dashboardID)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -1024,7 +1122,7 @@ func (s *Store) ImportDashboardData(jsonData string) error {
 		return fmt.Errorf("invalid json: %w", err)
 	}
 
-	tx, err := s.Conn.Begin()
+	tx, err := s.write.Begin()
 	if err != nil {
 		return err
 	}
