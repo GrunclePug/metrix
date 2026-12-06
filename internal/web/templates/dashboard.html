@@ -18,16 +18,16 @@
                 {{if $.WriteMode}}
                 <div class="node-actions hidden flex gap-1 z-10">
                     <button hx-get="/n/edit/{{.ID}}" hx-target="#modal" class="p-1 bg-border-custom hover:bg-gray-700 rounded transition text-white text-[10px] cursor-pointer">✎</button>
-                    <button hx-post="/n/delete" hx-vals='{"id": {{.ID}}}' hx-confirm="Delete node?" class="p-1 bg-danger hover:brightness-110 rounded transition text-white text-[10px] cursor-pointer">✕</button>
+                    <button hx-post="/n/delete" hx-vals='{"id": {{.ID}}}' hx-confirm="Delete node?" hx-target="#node-{{.ID}}" hx-swap="delete" class="p-1 bg-danger hover:brightness-110 rounded transition text-white text-[10px] cursor-pointer">✕</button>
                 </div>
                 {{end}}
             </div>
 
-            <div class="node-body flex-1 overflow-auto p-0" 
-                 hx-get="/api/node/data/{{.ID}}" 
+            <div id="node-body-{{.ID}}" class="node-body flex-1 overflow-auto p-0"
+                 hx-get="/api/node/data/{{.ID}}"
                  hx-trigger="load, every {{if gt .RefreshInterval 0}}{{.RefreshInterval}}{{else}}{{$.Dashboard.RefreshInterval}}{{end}}s"
-                 hx-indicator="#wrapper-{{.ID}}" 
-                 hx-swap="innerHTML">
+                 hx-indicator="#wrapper-{{.ID}}"
+                 hx-swap="innerMorph">
                 <div class="flex items-center justify-center h-full text-gray-500 font-mono text-xs">...</div>
             </div>
             

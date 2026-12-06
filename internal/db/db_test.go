@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -11,12 +12,7 @@ import (
 )
 
 func TestDashboardGroupingAndCloning(t *testing.T) {
-	// Create an in-memory store
-	store, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create memory store: %v", err)
-	}
-	defer store.Close()
+	store := newTestStore(t)
 
 	// 1. Test group creation
 	if err := store.CreateDashboardGroup("Prod Systems"); err != nil {
@@ -169,23 +165,147 @@ func TestDashboardGroupingAndCloning(t *testing.T) {
 	}
 }
 
-func TestPragmasApplied(t *testing.T) {
+// newTestStore opens a Store on a real file so WAL and both pools are exercised.
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
 	store, err := New(filepath.Join(t.TempDir(), "metrix.db"))
 	if err != nil {
 		t.Fatalf("failed to create store: %v", err)
 	}
-	defer store.Close()
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+	return store
+}
 
-	var fk int
+func TestPragmasApplied(t *testing.T) {
+	store := newTestStore(t)
+
+	var fk, sync int
 	var journal string
-	if err := store.Conn.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+	if err := store.write.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Conn.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
+	if err := store.write.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
 		t.Fatal(err)
 	}
-	if fk != 1 || journal != "wal" {
-		t.Errorf("expected foreign_keys=1 journal_mode=wal, got foreign_keys=%d journal_mode=%s", fk, journal)
+	if err := store.write.QueryRow("PRAGMA synchronous").Scan(&sync); err != nil {
+		t.Fatal(err)
+	}
+	// synchronous: 1 is NORMAL.
+	if fk != 1 || journal != "wal" || sync != 1 {
+		t.Errorf("writer: expected foreign_keys=1 journal_mode=wal synchronous=1, got foreign_keys=%d journal_mode=%s synchronous=%d", fk, journal, sync)
+	}
+
+	var busy int
+	if err := store.read.QueryRow("PRAGMA busy_timeout").Scan(&busy); err != nil {
+		t.Fatal(err)
+	}
+	if busy != 5000 {
+		t.Errorf("reader: expected busy_timeout=5000, got %d", busy)
+	}
+	if _, err := store.read.Exec("INSERT INTO metrix_dashboard_groups (name) VALUES ('x')"); err == nil {
+		t.Error("reader accepted a write; expected a read-only connection")
+	}
+	if got := store.write.Stats().MaxOpenConnections; got != 1 {
+		t.Errorf("writer: expected 1 max open connection, got %d", got)
+	}
+	if got := store.read.Stats().MaxOpenConnections; got != 4 {
+		t.Errorf("reader: expected 4 max open connections, got %d", got)
+	}
+}
+
+// A path with URI metacharacters must be escaped, not parsed as query parameters.
+func TestPathEscaping(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "my db?mode=ro#x%20.db")
+	store, err := New(dbPath)
+	if err != nil {
+		t.Fatalf("New(%q): %v", dbPath, err)
+	}
+	if err := store.CreateDashboardGroup("g"); err != nil {
+		t.Fatalf("write through escaped path: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Errorf("database not created at the literal path: %v", err)
+	}
+}
+
+// Readers see the last committed snapshot while a write transaction is open.
+func TestReadersDoNotBlockOnWriter(t *testing.T) {
+	store := newTestStore(t)
+	if err := store.CreateDashboardGroup("committed"); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := store.write.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO metrix_dashboard_groups (name) VALUES ('pending')"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan []model.DashboardGroup, 1)
+	go func() {
+		grps, err := store.GetAllDashboardGroups()
+		if err != nil {
+			t.Errorf("read during write tx: %v", err)
+		}
+		done <- grps
+	}()
+	select {
+	case grps := <-done:
+		if len(grps) != 1 || grps[0].Name != "committed" {
+			t.Errorf("expected only the committed group, got %v", grps)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("read blocked behind an open write transaction")
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	grps, err := store.GetAllDashboardGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grps) != 2 {
+		t.Errorf("expected 2 groups after commit, got %d", len(grps))
+	}
+}
+
+// Close checkpoints the WAL into the main database file.
+func TestCloseCheckpointsWAL(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "metrix.db")
+	store, err := New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateDashboardGroup("g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if fi, err := os.Stat(dbPath + "-wal"); err == nil && fi.Size() != 0 {
+		t.Errorf("expected empty or removed WAL after close, got %d bytes", fi.Size())
+	}
+
+	reopened, err := New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	grps, err := reopened.GetAllDashboardGroups()
+	if err != nil || len(grps) != 1 {
+		t.Fatalf("expected 1 group after reopen, got %v (err %v)", grps, err)
 	}
 }
 
@@ -255,11 +375,7 @@ func TestLegacyQueryMigration(t *testing.T) {
 }
 
 func TestImportLegacyKeysLeavesValuesAlone(t *testing.T) {
-	store, err := New(":memory:")
-	if err != nil {
-		t.Fatalf("failed to create memory store: %v", err)
-	}
-	defer store.Close()
+	store := newTestStore(t)
 
 	// The query text contains a legacy key and must survive normalization.
 	const query = `SELECT '{"Name": 1}' AS doc`

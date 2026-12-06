@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -72,7 +73,13 @@ func run() int {
 
 	dsn := flag.String("dsn", os.Getenv("METRIX_DSN"), "MariaDB DSN (user:pass@tcp(host:port)/db)")
 	writeMode := flag.Bool("write", os.Getenv("METRIX_WRITE") == "true", "Enable write/edit mode (modifications)")
+	showVersion := flag.Bool("version", false, "Print the version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println(Version)
+		return 0
+	}
 
 	// 3. Initialize Internal Storage (SQLite)
 	store, err := db.New(*dbPath)
@@ -80,7 +87,11 @@ func run() int {
 		slog.Error("failed to initialize SQLite", "path", *dbPath, "err", err)
 		return 1
 	}
-	defer store.Close()
+	defer func() {
+		if err := store.Close(); err != nil {
+			slog.Error("failed to close SQLite", "err", err)
+		}
+	}()
 
 	// 4. Initialize Provider Registry
 	reg := provider.NewRegistry()

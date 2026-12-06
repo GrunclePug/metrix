@@ -3,23 +3,37 @@
 
 include config.mk
 
-all: metrix
+all: build
 
-metrix:
+build:
 	mkdir -p bin
-	${GO} build ${GOFLAGS} -ldflags "${LDFLAGS}" -o bin/metrix ./cmd/metrix
+	CGO_ENABLED=0 ${GO} build ${GOFLAGS} -ldflags "${LDFLAGS}" -o bin/${APP} ./cmd/${APP}
+
+run:
+	CGO_ENABLED=0 ${GO} run ./cmd/${APP}
+
+test:
+	${GO} test -v ./...
+
+fmt:
+	${GO} fmt ./...
+
+lint:
+	${GO} vet ./...
+	${GO} tool staticcheck ./...
+
+vuln:
+	${GO} tool govulncheck ./...
 
 clean:
 	rm -rf bin/
 
-install: metrix
+install: build
 	mkdir -p ${DESTDIR}${PREFIX}/bin
-	cp -f bin/metrix ${DESTDIR}${PREFIX}/bin
-	chmod 755 ${DESTDIR}${PREFIX}/bin/metrix
+	cp -f bin/${APP} ${DESTDIR}${PREFIX}/bin
+	chmod 755 ${DESTDIR}${PREFIX}/bin/${APP}
 
 uninstall:
-	rm -f ${DESTDIR}${PREFIX}/bin/metrix
+	rm -f ${DESTDIR}${PREFIX}/bin/${APP}
 
-build: metrix
-
-.PHONY: all build clean install uninstall
+.PHONY: all build run test fmt lint vuln clean install uninstall
